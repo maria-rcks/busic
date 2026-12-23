@@ -10,7 +10,7 @@ A YouTube Music player that lives in the menu bar of your Mac. Click the drop, s
 - One 110 KB program, no web page inside. It needs macOS 14 and nothing else.
 - Picking a song starts a radio of songs like it. Return plays the first result.
 - Media keys work. Music goes on while the window is closed.
-- The list button opens your playlists and liked music. The first time, your browser opens and asks if YouTube on TV may use your account: that is busic. It never sees your password. Sign out also takes the permission back.
+- The list button opens your playlists and liked music, with the mixes, albums and new releases YouTube Music picks for you below them. The first time, your browser opens and asks if YouTube on TV may use your account: that is busic. It never sees your password. Sign out also takes the permission back.
 - Right-click the drop to open it at login, sign out or quit.
 
 It isn't in the Dock or in the app switcher. You don't need an account to search and play. It speaks YouTube's unofficial API, which can change at any time.
@@ -20,11 +20,11 @@ It isn't in the Dock or in the app switcher. You don't need an account to search
 | | |
 |---|---|
 | Size of the app | 110 KB |
-| Download | 31 KB. The [YouTube Music desktop app](https://github.com/pear-devs/pear-desktop) is 121 MB |
-| Memory while playing | 31 MB |
+| Download | 36 KB. The [YouTube Music desktop app](https://github.com/pear-devs/pear-desktop) is 121 MB |
+| Memory while playing | 49 MB |
 | Processor while playing | 1% of one core |
 
-Measured on an Apple silicon Mac, with the window closed.
+Measured on an Apple silicon Mac.
 
 ## Build
 

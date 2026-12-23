@@ -5,7 +5,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <ServiceManagement/ServiceManagement.h>
 
-typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art. A playlist has the same.
+typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art. A playlist has the same, a heading only a title.
 typedef NS_ENUM(NSInteger, Mode) { Queue, Search, Lists, List };
 
 static NSColor *Red(void) { return [NSColor colorWithSRGBRed:0.90 green:0.09 blue:0.20 alpha:1]; }
@@ -35,12 +35,24 @@ static Track *MakeTrack(id video, id title, id byline, id thumbnail) {
   if (![video isKindOfClass:NSString.class]) return nil;
   NSMutableArray *art = [NSMutableArray new];
   Find(thumbnail, @"thumbnails", art);
-  NSString *url = [[art.firstObject lastObject] valueForKey:@"url"] ?: @"";
+  NSDictionary *pick = [art.firstObject lastObject];  // they go from small to large
+  for (NSDictionary *one in [art.firstObject reverseObjectEnumerator])
+    if ([one[@"width"] intValue] >= 160) pick = one;
+  NSString *url = pick[@"url"] ?: @"";
   return @{@"id" : video, @"title" : Text(title), @"art" : url,
            @"artist" : [Text(byline) componentsSeparatedByString:@" • "].firstObject};
 }
 
 static NSString *visitor;  // YouTube names us in every answer, and gives no audio to callers without a name
+
+// Without cookies: with those of a signed-in answer, YouTube refuses the audio.
+static NSURLSession *Net(void) {
+  static NSURLSession *net;
+  if (net) return net;
+  NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+  config.HTTPCookieStorage = nil;
+  return net = [NSURLSession sessionWithConfiguration:config];
+}
 
 static void Send(NSString *address, NSDictionary *body, NSDictionary<NSString *, NSString *> *headers, void (^done)(id json)) {
   NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:address]];
@@ -48,7 +60,7 @@ static void Send(NSString *address, NSDictionary *body, NSDictionary<NSString *,
   request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
   request.allHTTPHeaderFields = headers;
   [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-  [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+  [[Net() dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
     id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{ done(json); });
   }] resume];
@@ -91,17 +103,17 @@ static void Token(NSString *grant, NSString *key, NSString *value, void (^done)(
 }
 
 // Asks as the account. Only the TV app's own questions are allowed with a TV's login.
-static void Mine(NSDictionary *body, void (^done)(id json)) {
+static void Mine(NSString *what, NSDictionary *body, void (^done)(id json)) {
   if (!pass || passEnds.timeIntervalSinceNow < 0) {
     if (!Login()) return done(nil);
     return Token(@"refresh_token", @"refresh_token", Login(), ^(NSString *error) {
       if ([error isEqual:@"invalid_grant"]) [NSUserDefaults.standardUserDefaults removeObjectForKey:@"login"];
-      error ? done(nil) : Mine(body, done);
+      error ? done(nil) : Mine(what, body, done);
     });
   }
   NSMutableDictionary *full = [body mutableCopy];
   [full setObject:@{@"client" : @{@"clientName" : @"TVHTML5", @"clientVersion" : @"7.20261220.19.00", @"hl" : @"en"}} forKey:@"context"];
-  Send(@"https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", full, @{@"Authorization" : [@"Bearer " stringByAppendingString:pass]}, done);
+  Send([NSString stringWithFormat:@"https://www.youtube.com/youtubei/v1/%@?prettyPrint=false", what], full, @{@"Authorization" : [@"Bearer " stringByAppendingString:pass]}, done);
 }
 
 #pragma mark - Songs
@@ -141,28 +153,110 @@ static void Ask(NSString *what, NSDictionary *body, void (^done)(NSArray<Track *
   Post(what, Web(), nil, body, ^(id json) { done(Tracks(json)); });
 }
 
-static void Playlists(void (^done)(NSArray<Track *> *)) {
-  Mine(@{@"browseId" : @"FEplaylist_aggregation"}, ^(id json) {
-    NSMutableArray *tiles = [NSMutableArray new], *lists = [NSMutableArray new];
-    Find(json, @"tileRenderer", tiles);
-    for (NSDictionary *tile in tiles) {
-      NSString *where = [tile valueForKeyPath:@"onSelectCommand.browseEndpoint.browseId"];
-      Track *list = [where hasPrefix:@"VL"] ? Tile(tile, where) : nil;
-      if (list) [lists addObject:list];
+// The page's own link to its next part. The shelves in it have such links too.
+static NSString *Next(id json) {
+  for (NSString *key in @[ @"sectionListRenderer", @"sectionListContinuation", @"playlistVideoListRenderer", @"playlistVideoListContinuation" ]) {
+    NSMutableArray *parts = [NSMutableArray new];
+    Find(json, key, parts);
+    for (NSDictionary *part in parts) {
+      NSString *more = [[part[@"continuations"] firstObject] valueForKeyPath:@"nextContinuationData.continuation"];
+      if (more) return more;
     }
-    done(lists);
+  }
+  return nil;
+}
+
+// The playlists, albums and mixes among some tiles. A mix that only exists as a radio is "MIX VIDEO".
+static NSArray<Track *> *Collections(id json) {
+  NSMutableArray *tiles = [NSMutableArray new], *lists = [NSMutableArray new];
+  Find(json, @"tileRenderer", tiles);
+  for (NSDictionary *tile in tiles) {
+    if (![tile[@"contentType"] isEqual:@"TILE_CONTENT_TYPE_PLAYLIST"]) continue;
+    NSString *where = [tile valueForKeyPath:@"onSelectCommand.browseEndpoint.browseId"];
+    NSDictionary *watch = [tile valueForKeyPath:@"onSelectCommand.watchEndpoint"];
+    if (!where && watch[@"playlistId"] && watch[@"videoId"]) where = [NSString stringWithFormat:@"%@ %@", watch[@"playlistId"], watch[@"videoId"]];
+    Track *list = Tile(tile, where);
+    if (list) [lists addObject:list];
+  }
+  return lists;
+}
+
+// YouTube's shelves of playlists, each under its own heading. The personal mixes go first.
+static void Shelves(NSDictionary *body, int pages, NSArray<Track *> *mixes, NSArray<Track *> *others, void (^done)(NSArray<Track *> *)) {
+  Mine(@"browse", body, ^(id json) {
+    NSMutableArray *shelves = [NSMutableArray new], *first = [mixes mutableCopy], *rest = [others mutableCopy];
+    Find(json, @"shelfRenderer", shelves);
+    for (NSDictionary *shelf in shelves) {
+      NSMutableArray *tiles = [NSMutableArray new], *titles = [NSMutableArray new];
+      Find(shelf, @"tileRenderer", tiles);
+      Find(shelf[@"headerRenderer"], @"title", titles);
+      NSArray<Track *> *lists = Collections(shelf);
+      if (!titles.count || lists.count * 2 <= tiles.count) continue;
+      NSMutableArray *to = [lists[0][@"id"] hasPrefix:@"VLRDTMAK"] ? first : rest;
+      [to addObject:@{@"id" : @"", @"title" : Text(titles[0]), @"artist" : @"", @"art" : @""}];
+      [to addObjectsFromArray:lists];
+    }
+    NSString *more = Next(json);
+    if (more && pages > 1) Shelves(@{@"continuation" : more}, pages - 1, first, rest, done);
+    else done([first arrayByAddingObjectsFromArray:rest]);
+  });
+}
+
+// Calls back with your own playlists, and again with YouTube's below them.
+static void Library(void (^done)(NSArray<Track *> *)) {
+  Mine(@"browse", @{@"browseId" : @"FEmusic_liked_playlists"}, ^(id json) {
+    NSArray *own = Collections(json);
+    done(own);
+    Shelves(@{@"browseId" : @"FEtopics_music"}, 6, @[], @[], ^(NSArray<Track *> *found) {
+      if (found.count) done([own arrayByAddingObjectsFromArray:found]);
+    });
   });
 }
 
 // Calls back once per page, until there are no more or the caller says stop.
 static void Playlist(NSDictionary *body, BOOL (^page)(NSArray<Track *> *)) {
-  Mine(body, ^(id json) {
-    NSMutableArray *more = [NSMutableArray new];
+  Mine(@"browse", body, ^(id json) {
     NSArray *tracks = Tracks(json);
-    Find(json, @"nextContinuationData", more);
-    NSString *token = [more.lastObject valueForKey:@"continuation"];
-    if (page(tracks) && tracks.count && token) Playlist(@{@"continuation" : token}, page);
+    NSString *more = Next(json);
+    if (page(tracks) && tracks.count && more) Playlist(@{@"continuation" : more}, page);
   });
+}
+
+// The answer has the mix and suggestions. Only the songs that belong to the mix name it.
+static void Mix(NSString *mix, NSString *video, BOOL (^page)(NSArray<Track *> *)) {
+  Mine(@"next", @{@"playlistId" : mix, @"videoId" : video}, ^(id json) {
+    NSMutableArray *tiles = [NSMutableArray new], *songs = [NSMutableArray new];
+    Find(json, @"tileRenderer", tiles);
+    for (NSDictionary *tile in tiles)
+      if ([[tile valueForKeyPath:@"onSelectCommand.watchEndpoint.playlistId"] isEqual:mix]) [songs addObject:@{@"tileRenderer" : tile}];
+    page(Tracks(songs));
+  });
+}
+
+// The middle of a picture. Mixes and videos come with wide ones.
+static NSImage *Square(NSImage *image) {
+  CGFloat side = MIN(image.size.width, image.size.height);
+  if (!side) return nil;
+  return [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect r) {
+    [image drawInRect:r fromRect:NSMakeRect((image.size.width - side) / 2, (image.size.height - side) / 2, side, side) operation:NSCompositingOperationCopy fraction:1];
+    return YES;
+  }];
+}
+
+static void Artwork(NSString *address, int size, void (^done)(NSImage *)) {
+  static NSCache *kept;
+  if (!kept) (kept = [NSCache new]).countLimit = 300;
+  address = [address stringByReplacingOccurrencesOfString:@"=w[0-9]+-h[0-9]+" withString:[NSString stringWithFormat:@"=w%d-h%d", size, size]
+                                                  options:NSRegularExpressionSearch range:NSMakeRange(0, address.length)];
+  NSURL *url = address.length ? [NSURL URLWithString:address] : nil;
+  if (!url || [kept objectForKey:address]) return done([kept objectForKey:address ?: @""]);
+  [[Net() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+    NSImage *image = data ? Square([[NSImage alloc] initWithData:data]) : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (image) [kept setObject:image forKey:address];
+      done(image);
+    });
+  }] resume];
 }
 
 // The Vision Pro app is the one client that still gets a plain stream the system can play.
@@ -175,7 +269,7 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
     NSString *all = [json valueForKeyPath:@"streamingData.hlsManifestUrl"];
     NSURL *url = all ? [NSURL URLWithString:all] : nil;
     if (!url) return done(nil);
-    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+    [[Net() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
       // The list also has video. Take the better sound on its own, or the other one, or everything.
       NSString *list = [[NSString alloc] initWithData:data ?: NSData.data encoding:NSUTF8StringEncoding];
       NSURL *best = url;
@@ -191,6 +285,46 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
 }
 
 #pragma mark - App
+
+static NSTextField *Label(CGFloat size, NSColor *color) {
+  NSTextField *label = [NSTextField labelWithString:@""];
+  label.font = [NSFont systemFontOfSize:size];
+  label.textColor = color;
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  [label setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+  return label;
+}
+
+@interface Row : NSStackView
+@property NSTextField *title, *artist;
+@property NSImageView *art;
+@property Track *track;
+@end
+
+@implementation Row
+- (instancetype)init {
+  self = [super initWithFrame:NSZeroRect];
+  self.identifier = @"row";
+  self.spacing = 10;
+  _title = Label(13, NSColor.whiteColor);
+  _artist = Label(11, NSColor.secondaryLabelColor);
+  _art = [NSImageView new];
+  _art.wantsLayer = YES;
+  _art.layer.cornerRadius = 4;
+  _art.layer.masksToBounds = YES;
+  _art.imageScaling = NSImageScaleProportionallyUpOrDown;
+  _art.layer.backgroundColor = [NSColor colorWithWhite:0.12 alpha:1].CGColor;
+  [_art.widthAnchor constraintEqualToConstant:40].active = YES;
+  [_art.heightAnchor constraintEqualToConstant:40].active = YES;
+  NSStackView *names = [NSStackView stackViewWithViews:@[ _title, _artist ]];
+  names.orientation = NSUserInterfaceLayoutOrientationVertical;
+  names.alignment = NSLayoutAttributeLeading;
+  names.spacing = 1;
+  [self addView:_art inGravity:NSStackViewGravityLeading];
+  [self addView:names inGravity:NSStackViewGravityLeading];
+  return self;
+}
+@end
 
 @interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @end
@@ -209,7 +343,7 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
   NSString *_code;  // what the browser is being asked to allow
   Mode _mode;
   NSArray<Track *> *_queue, *_shown, *_lists;  // _shown is what the list has in any mode but Queue
-  NSString *_open;                             // the playlist in _shown
+  id _open, _playing;  // the loading of the playlist in _shown, and of the one in _queue
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
@@ -234,15 +368,6 @@ static NSImage *Drop(void) {
   }];
   image.template = YES;
   return image;
-}
-
-static NSTextField *Label(CGFloat size, NSColor *color) {
-  NSTextField *label = [NSTextField labelWithString:@""];
-  label.font = [NSFont systemFontOfSize:size];
-  label.textColor = color;
-  label.lineBreakMode = NSLineBreakByTruncatingTail;
-  [label setContentCompressionResistancePriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-  return label;
 }
 
 - (NSButton *)button:(NSString *)symbol size:(CGFloat)size action:(SEL)action label:(NSString *)label {
@@ -325,6 +450,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+  if ([NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier].count > 1) return [NSApp terminate:nil];
   // Copy and paste in the search field come from the Edit menu, even when no menu bar shows.
   NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
   [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
@@ -523,36 +649,39 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   [_table reloadData];
   if (track && _mode == Queue) [_table scrollRowToVisible:_index];
   if (!track) return;
-  NSString *big = [track[@"art"] stringByReplacingOccurrencesOfString:@"=w[0-9]+-h[0-9]+" withString:@"=w240-h240" options:NSRegularExpressionSearch range:NSMakeRange(0, track[@"art"].length)];
-  NSURL *url = [NSURL URLWithString:big];
-  if (!url) return;
-  [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
-    NSImage *image = data ? [[NSImage alloc] initWithData:data] : nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (self.current != track) return;
-      self->_art.image = image;
-      [self announce];
-    });
-  }] resume];
+  Artwork(track[@"art"], 240, ^(NSImage *image) {
+    if (self.current != track) return;
+    self->_art.image = image;
+    [self announce];
+  });
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return self.rows.count; }
 
+- (CGFloat)tableView:(NSTableView *)table heightOfRow:(NSInteger)row { return [self.rows[row][@"id"] length] ? 48 : 40; }
+
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
-  NSStackView *cell = [table makeViewWithIdentifier:@"row" owner:nil];
-  if (!cell) {
-    cell = [NSStackView stackViewWithViews:@[ Label(13, NSColor.whiteColor), Label(11, NSColor.secondaryLabelColor) ]];
-    cell.identifier = @"row";
-    cell.orientation = NSUserInterfaceLayoutOrientationVertical;
-    cell.alignment = NSLayoutAttributeLeading;
-    cell.spacing = 1;
-  }
   Track *track = self.rows[row];
-  NSTextField *title = (NSTextField *)cell.views[0], *artist = (NSTextField *)cell.views[1];
-  title.stringValue = track[@"title"];
-  artist.stringValue = track[@"artist"];
-  artist.hidden = !artist.stringValue.length;
-  title.textColor = _mode != Lists && [track[@"id"] isEqual:self.current[@"id"]] && (_mode != Queue || row == _index) ? Red() : NSColor.whiteColor;
+  if (![track[@"id"] length]) {
+    NSTextField *heading = Label(15, NSColor.whiteColor);
+    heading.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    heading.stringValue = track[@"title"];
+    NSStackView *cell = [NSStackView stackViewWithViews:@[ heading ]];
+    cell.alignment = NSLayoutAttributeBottom;
+    cell.edgeInsets = NSEdgeInsetsMake(0, 0, 6, 0);
+    return cell;
+  }
+  Row *cell = [table makeViewWithIdentifier:@"row" owner:nil] ?: [Row new];
+  cell.title.stringValue = track[@"title"];
+  cell.artist.stringValue = track[@"artist"];
+  cell.artist.hidden = !cell.artist.stringValue.length;
+  cell.title.textColor = _mode != Lists && [track[@"id"] isEqual:self.current[@"id"]] && (_mode != Queue || row == _index) ? Red() : NSColor.whiteColor;
+  if (cell.track == track) return cell;
+  cell.track = track;
+  cell.art.image = nil;
+  Artwork(track[@"art"], 120, ^(NSImage *image) {
+    if (cell.track == track) cell.art.image = image;
+  });
   return cell;
 }
 
@@ -586,7 +715,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 
 - (void)choose:(NSInteger)row {
   Track *track = self.rows[row];
-  if (_mode == Lists) return [self openList:track[@"id"]];
+  if (_mode == Lists) return [track[@"id"] length] ? [self openList:track[@"id"]] : (void)0;
   if (_mode == Queue) {
     _index = row;
     return [self start];
@@ -595,6 +724,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   BOOL found = _mode == Search;
   _queue = found ? @[ track ] : _shown;
   _index = found ? 0 : row;
+  _playing = found ? nil : _open;
   _search.stringValue = @"";
   [self go:Queue with:nil];
   [self start];
@@ -623,22 +753,30 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   if (!Login()) return [self signIn];
   _search.stringValue = @"";
   [self go:Lists with:_lists ?: @[]];
-  Playlists(^(NSArray<Track *> *lists) {
+  Library(^(NSArray<Track *> *lists) {
+    if (lists.count < self->_lists.count && self->_mode == Lists) return;  // the rest is on its way
     if (lists.count) self->_lists = lists;
-    if (self->_mode == Lists) [self go:Lists with:self->_lists ?: @[]];
+    if (self->_mode != Lists) return;
+    self->_shown = self->_lists;
+    [self->_table reloadData];
   });
 }
 
 - (void)openList:(NSString *)list {
   if ([list hasPrefix:@"https:"]) return (void)[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:list]];
   [self go:List with:@[]];
-  _open = list;
-  Playlist(@{@"browseId" : list}, ^BOOL(NSArray<Track *> *page) {
-    if (![self->_open isEqual:list]) return NO;
-    self->_shown = [self->_shown arrayByAddingObjectsFromArray:page];
+  id load = _open = [NSObject new];
+  __block NSUInteger songs = 0;
+  BOOL (^add)(NSArray<Track *> *) = ^BOOL(NSArray<Track *> *page) {
+    songs += page.count;
+    if (self->_open == load) self->_shown = [self->_shown arrayByAddingObjectsFromArray:page];
+    if (self->_playing == load) self->_queue = [self->_queue arrayByAddingObjectsFromArray:page];
     [self->_table reloadData];
-    return YES;
-  });
+    if ([list hasPrefix:@"VLRD"] && songs >= 150) return NO;  // YouTube's mixes never end
+    return self->_open == load || self->_playing == load;
+  };
+  NSArray *mix = [list componentsSeparatedByString:@" "];
+  mix.count == 2 ? Mix(mix[0], mix[1], add) : Playlist(@{@"browseId" : list}, add);
 }
 
 - (void)signIn {
