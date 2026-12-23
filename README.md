@@ -16,3 +16,7 @@ It isn't in the Dock or in the app switcher. You don't need an account to search
 ./build.sh    # needs Apple's command line tools
 cp -R busic.app /Applications
 ```
+
+## License
+
+[MIT](LICENSE)
