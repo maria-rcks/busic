@@ -6,7 +6,7 @@ app=busic.app/Contents
 rm -rf busic.app
 mkdir -p $app/MacOS
 clang main.m -o $app/MacOS/busic -Os -flto -fobjc-arc -mmacosx-version-min=14.0 \
-  -framework Cocoa -framework AVFoundation -framework CoreMedia -framework MediaPlayer -framework ServiceManagement -framework WebKit -Wl,-dead_strip -Wl,-x ${BUSIC_FLAGS-}
+  -framework Cocoa -framework AVFoundation -framework CoreMedia -framework MediaPlayer -framework ServiceManagement -Wl,-dead_strip -Wl,-x ${BUSIC_FLAGS-}
 strip $app/MacOS/busic
 cat > $app/Info.plist <<P
 <?xml version="1.0" encoding="UTF-8"?>

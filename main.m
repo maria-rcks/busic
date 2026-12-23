@@ -3,9 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
 #import <MediaPlayer/MediaPlayer.h>
-#import <CommonCrypto/CommonDigest.h>
 #import <ServiceManagement/ServiceManagement.h>
-#import <WebKit/WebKit.h>
 
 typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art. A playlist has the same.
 typedef NS_ENUM(NSInteger, Mode) { Queue, Search, Lists, List };
@@ -29,7 +27,8 @@ static NSString *Text(id node) {
   NSMutableArray *runs = [NSMutableArray new];
   Find(node, @"runs", runs);
   NSArray *parts = [runs.firstObject valueForKey:@"text"];
-  return [parts componentsJoinedByString:@""] ?: @"";
+  if (!parts) Find(node, @"simpleText", runs);
+  return [parts componentsJoinedByString:@""] ?: runs.firstObject ?: @"";
 }
 
 static Track *MakeTrack(id video, id title, id byline, id thumbnail) {
@@ -43,54 +42,76 @@ static Track *MakeTrack(id video, id title, id byline, id thumbnail) {
 
 static NSString *visitor;  // YouTube names us in every answer, and gives no audio to callers without a name
 
-static NSString *Cookie(NSString *name) {
-  for (NSHTTPCookie *c in [NSHTTPCookieStorage.sharedHTTPCookieStorage cookiesForURL:[NSURL URLWithString:@"https://music.youtube.com"]])
-    if ([c.name isEqual:name]) return c.value;
-  return nil;
-}
-
-static BOOL SignedIn(void) { return Cookie(@"SAPISID") != nil; }
-
-// How YouTube's own page proves that it may use the login: a hash of the time, one cookie and the site.
-static NSString *Proof(void) {
-  NSString *time = [NSString stringWithFormat:@"%ld", (long)NSDate.date.timeIntervalSince1970];
-  NSData *text = [[NSString stringWithFormat:@"%@ %@ https://music.youtube.com", time, Cookie(@"SAPISID")] dataUsingEncoding:NSUTF8StringEncoding];
-  unsigned char hash[CC_SHA1_DIGEST_LENGTH];
-  CC_SHA1(text.bytes, (CC_LONG)text.length, hash);
-  NSMutableString *hex = [NSMutableString stringWithFormat:@"SAPISIDHASH %@_", time];
-  for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", hash[i]];
-  return hex;
-}
-
-// Audio is asked for without the account; search, radio and playlists with it.
-static void Post(NSString *what, NSDictionary *client, NSString *agent, NSDictionary *body, void (^done)(id json)) {
-  NSMutableDictionary *named = [client mutableCopy], *full = [body mutableCopy];
-  static NSURLSession *nobody;
-  if (!nobody) nobody = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
-  BOOL mine = !agent && SignedIn() && ![what isEqual:@"visitor_id"];
-  if (visitor && !mine) [named setObject:visitor forKey:@"visitorData"];
-  [full setObject:@{@"client" : named} forKey:@"context"];
-  NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://music.youtube.com/youtubei/v1/%@?prettyPrint=false", what]];
-  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+static void Send(NSString *address, NSDictionary *body, NSDictionary<NSString *, NSString *> *headers, void (^done)(id json)) {
+  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:address]];
   request.HTTPMethod = @"POST";
-  request.HTTPBody = [NSJSONSerialization dataWithJSONObject:full options:0 error:nil];
+  request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+  request.allHTTPHeaderFields = headers;
   [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-  [request setValue:@"https://music.youtube.com" forHTTPHeaderField:@"Origin"];
-  if (agent) [request setValue:agent forHTTPHeaderField:@"User-Agent"];
-  if (mine) {
-    [request setValue:Proof() forHTTPHeaderField:@"Authorization"];
-    [request setValue:@"0" forHTTPHeaderField:@"X-Goog-AuthUser"];
-  }
-  [[mine ? NSURLSession.sharedSession : nobody dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+  [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
     id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (!visitor && !mine) visitor = [json valueForKeyPath:@"responseContext.visitorData"];
-      done(json);
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ done(json); });
   }] resume];
 }
 
+static void Post(NSString *what, NSDictionary *client, NSString *agent, NSDictionary *body, void (^done)(id json)) {
+  NSMutableDictionary *named = [client mutableCopy], *full = [body mutableCopy];
+  if (visitor) [named setObject:visitor forKey:@"visitorData"];
+  [full setObject:@{@"client" : named} forKey:@"context"];
+  NSString *address = [NSString stringWithFormat:@"https://music.youtube.com/youtubei/v1/%@?prettyPrint=false", what];
+  Send(address, full, agent ? @{@"User-Agent" : agent} : @{@"Origin" : @"https://music.youtube.com"}, ^(id json) {
+    if (!visitor) visitor = [json valueForKeyPath:@"responseContext.visitorData"];
+    done(json);
+  });
+}
+
+#pragma mark - Login
+
+// busic signs in the way a TV does: it shows a code, and you allow it in your own browser. These two
+// name YouTube's TV app and are in its public page. They aren't secret, and nothing else may use a code.
+static NSDictionary *TV(void) {
+  return @{@"client_id" : @"861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com", @"client_secret" : @"SboVhoG9s0rNafixCSGGKXAT"};
+}
+
+static NSString *pass;  // good until passEnds, then the login gets a new one
+static NSDate *passEnds;
+
+static NSString *Login(void) { return [NSUserDefaults.standardUserDefaults stringForKey:@"login"]; }
+
+static void Token(NSString *grant, NSString *key, NSString *value, void (^done)(NSString *error)) {
+  NSMutableDictionary *body = [TV() mutableCopy];
+  [body addEntriesFromDictionary:@{@"grant_type" : grant, key : value}];
+  Send(@"https://www.youtube.com/o/oauth2/token", body, @{}, ^(id json) {
+    pass = [json valueForKey:@"access_token"];
+    passEnds = [NSDate dateWithTimeIntervalSinceNow:[[json valueForKey:@"expires_in"] doubleValue] - 60];
+    NSString *login = [json valueForKey:@"refresh_token"];
+    if (login) [NSUserDefaults.standardUserDefaults setObject:login forKey:@"login"];
+    done(pass ? nil : [json valueForKey:@"error"] ?: @"offline");
+  });
+}
+
+// Asks as the account. Only the TV app's own questions are allowed with a TV's login.
+static void Mine(NSDictionary *body, void (^done)(id json)) {
+  if (!pass || passEnds.timeIntervalSinceNow < 0) {
+    if (!Login()) return done(nil);
+    return Token(@"refresh_token", @"refresh_token", Login(), ^(NSString *error) {
+      if ([error isEqual:@"invalid_grant"]) [NSUserDefaults.standardUserDefaults removeObjectForKey:@"login"];
+      error ? done(nil) : Mine(body, done);
+    });
+  }
+  NSMutableDictionary *full = [body mutableCopy];
+  [full setObject:@{@"client" : @{@"clientName" : @"TVHTML5", @"clientVersion" : @"7.20261220.19.00", @"hl" : @"en"}} forKey:@"context"];
+  Send(@"https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", full, @{@"Authorization" : [@"Bearer " stringByAppendingString:pass]}, done);
+}
+
+#pragma mark - Songs
+
 static NSDictionary *Web(void) { return @{@"clientName" : @"WEB_REMIX", @"clientVersion" : @"1.20261215.01.00", @"hl" : @"en"}; }
+
+static Track *Tile(NSDictionary *tile, id what) {
+  NSDictionary *about = [tile valueForKeyPath:@"metadata.tileMetadataRenderer"];
+  return MakeTrack(what, about[@"title"], [about[@"lines"] firstObject], tile[@"header"]);
+}
 
 static NSArray<Track *> *Tracks(id json) {
     NSMutableArray *rows = [NSMutableArray new], *tracks = [NSMutableArray new];
@@ -99,6 +120,12 @@ static NSArray<Track *> *Tracks(id json) {
       NSArray *columns = row[@"flexColumns"];
       if (columns.count < 2) continue;
       Track *t = MakeTrack([row valueForKeyPath:@"playlistItemData.videoId"], columns[0], columns[1], row[@"thumbnail"]);
+      if (t) [tracks addObject:t];
+    }
+    [rows removeAllObjects];
+    Find(json, @"tileRenderer", rows);  // what a TV gets
+    for (NSDictionary *row in rows) {
+      Track *t = Tile(row, [row valueForKeyPath:@"onSelectCommand.watchEndpoint.videoId"]);
       if (t) [tracks addObject:t];
     }
     [rows removeAllObjects];
@@ -115,27 +142,25 @@ static void Ask(NSString *what, NSDictionary *body, void (^done)(NSArray<Track *
 }
 
 static void Playlists(void (^done)(NSArray<Track *> *)) {
-  Post(@"browse", Web(), nil, @{@"browseId" : @"FEmusic_liked_playlists"}, ^(id json) {
-    NSMutableArray *cards = [NSMutableArray new], *lists = [NSMutableArray new];
-    Find(json, @"musicTwoRowItemRenderer", cards);
-    for (NSDictionary *card in cards) {
-      NSString *where = [card valueForKeyPath:@"navigationEndpoint.browseEndpoint.browseId"];
-      if ([where hasPrefix:@"VL"] && ![where isEqual:@"VLLM"]) [lists addObject:MakeTrack(where, card[@"title"], card[@"subtitle"], card[@"thumbnailRenderer"])];
+  Mine(@{@"browseId" : @"FEplaylist_aggregation"}, ^(id json) {
+    NSMutableArray *tiles = [NSMutableArray new], *lists = [NSMutableArray new];
+    Find(json, @"tileRenderer", tiles);
+    for (NSDictionary *tile in tiles) {
+      NSString *where = [tile valueForKeyPath:@"onSelectCommand.browseEndpoint.browseId"];
+      Track *list = [where hasPrefix:@"VL"] ? Tile(tile, where) : nil;
+      if (list) [lists addObject:list];
     }
-    if (cards.count) [lists insertObject:@{@"id" : @"VLLM", @"title" : @"Liked music", @"artist" : @"", @"art" : @""} atIndex:0];
     done(lists);
   });
 }
 
-// Calls back once per page of 100 songs, until there are no more or the caller says stop.
+// Calls back once per page, until there are no more or the caller says stop.
 static void Playlist(NSDictionary *body, BOOL (^page)(NSArray<Track *> *)) {
-  Post(@"browse", Web(), nil, body, ^(id json) {
-    NSMutableArray *shelf = [NSMutableArray new], *more = [NSMutableArray new];
-    for (NSString *key in @[ @"musicPlaylistShelfRenderer", @"musicPlaylistShelfContinuation", @"continuationItems" ]) Find(json, key, shelf);
-    NSArray *tracks = Tracks(shelf);
-    Find(shelf, @"nextContinuationData", more);
-    Find(shelf, @"continuationCommand", more);
-    NSString *token = [more.lastObject valueForKey:@"continuation"] ?: [more.lastObject valueForKey:@"token"];
+  Mine(body, ^(id json) {
+    NSMutableArray *more = [NSMutableArray new];
+    NSArray *tracks = Tracks(json);
+    Find(json, @"nextContinuationData", more);
+    NSString *token = [more.lastObject valueForKey:@"continuation"];
     if (page(tracks) && tracks.count && token) Playlist(@{@"continuation" : token}, page);
   });
 }
@@ -167,7 +192,7 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
 
 #pragma mark - App
 
-@interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, WKNavigationDelegate, WKUIDelegate>
+@interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @end
 
 @implementation Busic {
@@ -181,7 +206,7 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
   NSSlider *_progress;
   AVPlayer *_player;
   NSButton *_back;
-  NSWindow *_window;  // only while signing in
+  NSString *_code;  // what the browser is being asked to allow
   Mode _mode;
   NSArray<Track *> *_queue, *_shown, *_lists;  // _shown is what the list has in any mode but Queue
   NSString *_open;                             // the playlist in _shown
@@ -358,7 +383,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
     NSMenuItem *login = [menu addItemWithTitle:@"Open at login" action:@selector(openAtLogin) keyEquivalent:@""];
     login.target = self;
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
-    if (SignedIn()) [menu addItemWithTitle:@"Sign out" action:@selector(signOut) keyEquivalent:@""].target = self;
+    if (Login()) [menu addItemWithTitle:@"Sign out" action:@selector(signOut) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Quit busic" action:@selector(terminate:) keyEquivalent:@""];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, button.bounds.size.height + 5) inView:button];
   } else if (_popover.shown) {
@@ -595,7 +620,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 - (void)library {
   if (_mode == List) return [self go:Lists with:_lists];
   if (_mode == Lists) return [self go:Queue with:nil];
-  if (!SignedIn()) return [self signIn];
+  if (!Login()) return [self signIn];
   _search.stringValue = @"";
   [self go:Lists with:_lists ?: @[]];
   Playlists(^(NSArray<Track *> *lists) {
@@ -605,6 +630,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 }
 
 - (void)openList:(NSString *)list {
+  if ([list hasPrefix:@"https:"]) return (void)[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:list]];
   [self go:List with:@[]];
   _open = list;
   Playlist(@{@"browseId" : list}, ^BOOL(NSArray<Track *> *page) {
@@ -616,45 +642,37 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 }
 
 - (void)signIn {
-  WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-  config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;  // the login is kept once, with our own cookies
-  WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 460, 640) configuration:config];
-  // Google refuses to sign in inside anything that doesn't call itself a browser.
-  web.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
-  web.navigationDelegate = self;
-  web.UIDelegate = self;
-  [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"]]];
-  _window = [[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-  _window.releasedWhenClosed = NO;
-  _window.title = @"busic";
-  _window.contentView = web;
-  [_window center];
-  [_popover close];
-  [NSApp activateIgnoringOtherApps:YES];
-  [_window makeKeyAndOrderFront:nil];
+  NSDictionary *body = @{@"client_id" : TV()[@"client_id"], @"scope" : @"http://gdata.youtube.com https://www.googleapis.com/auth/youtube",
+                         @"device_id" : NSUUID.UUID.UUIDString, @"device_model" : @"ytlr::"};
+  Send(@"https://www.youtube.com/o/oauth2/device/code", body, @{}, ^(id json) {
+    self->_code = [json valueForKey:@"device_code"];
+    if (!self->_code) return;
+    NSString *code = [json valueForKey:@"user_code"], *page = [NSString stringWithFormat:@"%@?user_code=%@", [json valueForKey:@"verification_url"], code];
+    [self go:Lists with:@[ @{@"id" : page, @"title" : code, @"artist" : @"Allow this code in your browser", @"art" : @""} ]];
+    [self openList:page];
+    [self wait:self->_code every:[[json valueForKey:@"interval"] doubleValue]];
+  });
 }
 
-- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
-  if (![web.URL.host isEqual:@"music.youtube.com"]) return;
-  [web.configuration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-    for (NSHTTPCookie *c in cookies)
-      if ([c.domain hasSuffix:@"youtube.com"]) [NSHTTPCookieStorage.sharedHTTPCookieStorage setCookie:c];
-    if (!SignedIn() || !self->_window) return;
-    [self->_window close];
-    self->_window = nil;
-    [self->_popover showRelativeToRect:self->_item.button.bounds ofView:self->_item.button preferredEdge:NSRectEdgeMinY];
-    [self library];
-  }];
-}
-
-- (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)config
-    forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
-  [web loadRequest:action.request];
-  return nil;
+- (void)wait:(NSString *)code every:(double)seconds {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, MAX(seconds, 5) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    if (![self->_code isEqual:code]) return;
+    Token(@"http://oauth.net/grant_type/device/1.0", @"code", code, ^(NSString *error) {
+      if ([@[ @"authorization_pending", @"slow_down", @"offline" ] containsObject:error ?: @""])
+        return [self wait:code every:[error isEqual:@"slow_down"] ? seconds + 5 : seconds];
+      self->_code = nil;
+      [self go:Queue with:nil];
+      if (error) return;
+      [self library];
+      if (!self->_popover.shown) [self click:self->_item.button];
+    });
+  });
 }
 
 - (void)signOut {
-  [NSHTTPCookieStorage.sharedHTTPCookieStorage removeCookiesSinceDate:NSDate.distantPast];
+  Send([@"https://oauth2.googleapis.com/revoke?token=" stringByAppendingString:Login()], @{}, @{}, ^(id json) {});
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"login"];
+  pass = nil;
   _lists = nil;
   if (_mode == Lists || _mode == List) [self go:Queue with:nil];
 }
