@@ -343,6 +343,13 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSString *_code;  // what the browser is being asked to allow
   Mode _mode;
   NSArray<Track *> *_queue, *_shown, *_lists;  // _shown is what the list has in any mode but Queue
+  NSArray<Track *> *_straight;  // _queue in its own order, while shuffled
+  NSArray<Track *> *_fresh;     // a newer library, shown the next time it opens
+  BOOL _shuffle;
+  NSInteger _loop;    // 0 off, 1 the queue, 2 the song
+  NSDate *_changed;   // when other rows came under the mouse
+  NSButton *_shuffler, *_looper;
+  NSSlider *_volume;
   id _open, _playing;  // the loading of the playlist in _shown, and of the one in _queue
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
@@ -437,13 +444,28 @@ static NSImage *Drop(void) {
   _progress.trackFillColor = Red();
   _progress.refusesFirstResponder = YES;
 
-  NSStackView *all = [NSStackView stackViewWithViews:@[ top, scroll, _progress, now ]];
+  _shuffler = [self button:@"shuffle" size:12 action:@selector(shuffle) label:@"Shuffle"];
+  _looper = [self button:@"repeat" size:12 action:@selector(loop) label:@"Loop"];
+  _volume = [NSSlider sliderWithValue:1 minValue:0 maxValue:1 target:self action:@selector(loud)];
+  _volume.controlSize = NSControlSizeMini;
+  _volume.trackFillColor = NSColor.whiteColor;
+  _volume.refusesFirstResponder = YES;
+  _volume.accessibilityLabel = @"Volume";
+  [_volume.widthAnchor constraintEqualToConstant:96].active = YES;
+  NSImageView *speaker = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"speaker.wave.2.fill" accessibilityDescription:nil]];
+  speaker.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:10 weight:NSFontWeightRegular];
+  speaker.contentTintColor = NSColor.secondaryLabelColor;
+  NSStackView *extra = [NSStackView stackViewWithViews:@[ _shuffler, _looper, [NSView new], speaker, _volume ]];
+  extra.spacing = 12;
+  [extra setCustomSpacing:6 afterView:speaker];
+
+  NSStackView *all = [NSStackView stackViewWithViews:@[ top, scroll, _progress, now, extra ]];
   all.orientation = NSUserInterfaceLayoutOrientationVertical;
   all.spacing = 10;
   all.edgeInsets = NSEdgeInsetsMake(12, 12, 12, 12);
   for (NSView *v in all.arrangedSubviews) [v.widthAnchor constraintEqualToAnchor:all.widthAnchor constant:-24].active = YES;
   [all.widthAnchor constraintEqualToConstant:300].active = YES;
-  [all.heightAnchor constraintEqualToConstant:440].active = YES;
+  [all.heightAnchor constraintEqualToConstant:474].active = YES;
   all.wantsLayer = YES;
   all.layer.backgroundColor = NSColor.blackColor.CGColor;
   return all;
@@ -470,6 +492,12 @@ static NSImage *Drop(void) {
 
   NSViewController *controller = [NSViewController new];
   controller.view = [self layout];
+  NSUserDefaults *kept = NSUserDefaults.standardUserDefaults;
+  _shuffle = [kept boolForKey:@"shuffle"];
+  _loop = MIN(MAX([kept integerForKey:@"loop"], 0), 2);
+  if ([kept objectForKey:@"volume"]) _volume.doubleValue = [kept doubleForKey:@"volume"];
+  [self controls];
+  [self loud];
   _popover = [NSPopover new];
   _popover.contentViewController = controller;
   _popover.behavior = NSPopoverBehaviorTransient;
@@ -487,7 +515,7 @@ static NSImage *Drop(void) {
   [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) { [me tick]; }];
   [_player addObserver:self forKeyPath:@"timeControlStatus" options:0 context:nil];
   [_player addObserver:self forKeyPath:@"currentItem.status" options:0 context:nil];
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(next) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
 
   MPRemoteCommandCenter *keys = MPRemoteCommandCenter.sharedCommandCenter;
   MPRemoteCommandHandlerStatus (^ok)(void (^)(void)) = ^(void (^act)(void)) { act(); return MPRemoteCommandHandlerStatusSuccess; };
@@ -569,10 +597,11 @@ static NSImage *Drop(void) {
 }
 
 - (void)next {
-  if (_index + 1 >= (NSInteger)_queue.count) return;
-  _index++;
+  BOOL last = _index + 1 >= (NSInteger)_queue.count;
+  if (last && !_loop) return;
+  _index = last ? 0 : _index + 1;
   [self start];
-  if (_index + 3 > (NSInteger)_queue.count) [self radio];
+  if (_index + 3 > (NSInteger)_queue.count && !_loop) [self radio];
 }
 
 - (void)previous {
@@ -587,13 +616,77 @@ static NSImage *Drop(void) {
 }
 
 // Fills up what comes after the last song with songs like it.
+// Puts more songs into the queue. While shuffled, each goes anywhere among those still to come.
+- (void)extend:(NSArray<Track *> *)more {
+  if (_shuffle) _straight = [_straight ?: _queue arrayByAddingObjectsFromArray:more];
+  NSMutableArray *queue = [_queue mutableCopy];
+  for (Track *track in more) {
+    NSUInteger next = MIN((NSUInteger)_index + 1, queue.count);
+    [queue insertObject:track atIndex:_shuffle ? next + arc4random_uniform((uint32_t)(queue.count - next + 1)) : queue.count];
+  }
+  _queue = queue;
+}
+
+// Leaves the song that plays and mixes all others behind it.
+- (void)mix {
+  Track *now = self.current;
+  if (!now) return;
+  _straight = _queue;
+  NSMutableArray *queue = [_queue mutableCopy];
+  [queue removeObjectAtIndex:_index];
+  for (NSUInteger i = queue.count; i > 1; i--) [queue exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+  [queue insertObject:now atIndex:0];
+  _queue = queue;
+  _index = 0;
+}
+
+- (void)shuffle {
+  _shuffle = !_shuffle;
+  Track *now = self.current;
+  if (_shuffle) [self mix];
+  else if (_straight) {
+    _queue = _straight;
+    _straight = nil;
+    NSUInteger at = [[_queue valueForKey:@"id"] indexOfObject:now[@"id"] ?: @""];
+    _index = at == NSNotFound ? 0 : at;
+  }
+  [self controls];
+  if (_mode == Queue) [self go:Queue with:nil];
+}
+
+- (void)loop {
+  _loop = (_loop + 1) % 3;
+  [self controls];
+}
+
+- (void)loud {
+  _player.volume = _volume.doubleValue * _volume.doubleValue;  // the ear hears steps, not amounts
+  [NSUserDefaults.standardUserDefaults setDouble:_volume.doubleValue forKey:@"volume"];
+}
+
+- (void)controls {
+  [NSUserDefaults.standardUserDefaults setBool:_shuffle forKey:@"shuffle"];
+  [NSUserDefaults.standardUserDefaults setInteger:_loop forKey:@"loop"];
+  _shuffler.contentTintColor = _shuffle ? Red() : NSColor.secondaryLabelColor;
+  _looper.contentTintColor = _loop ? Red() : NSColor.secondaryLabelColor;
+  _looper.image = [[NSImage imageWithSystemSymbolName:_loop == 2 ? @"repeat.1" : @"repeat" accessibilityDescription:@[ @"Loop", @"Looping all", @"Looping this song" ][_loop]]
+      imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightSemibold]];
+}
+
+// At the end of a song.
+- (void)ended {
+  if (_loop != 2) return [self next];
+  [_player seekToTime:kCMTimeZero];
+  [_player play];
+}
+
 - (void)radio {
   Track *seed = _queue.lastObject;
   Ask(@"next", @{@"videoId" : seed[@"id"], @"playlistId" : [@"RDAMVM" stringByAppendingString:seed[@"id"]], @"isAudioOnly" : @YES}, ^(NSArray<Track *> *more) {
     if (self->_queue.lastObject != seed) return;
     NSArray *have = [self->_queue valueForKey:@"id"];
     NSPredicate *fresh = [NSPredicate predicateWithBlock:^BOOL(Track *t, NSDictionary *b) { return ![have containsObject:t[@"id"]]; }];
-    self->_queue = [self->_queue arrayByAddingObjectsFromArray:[more filteredArrayUsingPredicate:fresh]];
+    [self extend:[more filteredArrayUsingPredicate:fresh]];
     [NSUserDefaults.standardUserDefaults setObject:self->_queue forKey:@"queue"];
     [self->_table reloadData];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
@@ -710,6 +803,8 @@ static NSImage *Drop(void) {
 }
 
 - (void)pick {
+  // The second click of a double one, or one meant for the rows that were just here, must not pick a song.
+  if (NSApp.currentEvent.clickCount > 1 || -_changed.timeIntervalSinceNow < 0.35) return;
   if (_table.clickedRow >= 0) [self choose:_table.clickedRow];
 }
 
@@ -725,6 +820,8 @@ static NSImage *Drop(void) {
   _queue = found ? @[ track ] : _shown;
   _index = found ? 0 : row;
   _playing = found ? nil : _open;
+  _straight = nil;
+  if (_shuffle) [self mix];
   _search.stringValue = @"";
   [self go:Queue with:nil];
   [self start];
@@ -736,6 +833,7 @@ static NSImage *Drop(void) {
 - (void)go:(Mode)mode with:(NSArray<Track *> *)rows {
   _mode = mode;
   _shown = rows;
+  _changed = NSDate.date;
   if (mode != List) _open = nil;
   BOOL deep = mode == Lists || mode == List;
   _back.image = [[NSImage imageWithSystemSymbolName:deep ? @"chevron.left" : @"music.note.list" accessibilityDescription:deep ? @"Back" : @"Playlists"]
@@ -752,12 +850,17 @@ static NSImage *Drop(void) {
   if (_mode == Lists) return [self go:Queue with:nil];
   if (!Login()) return [self signIn];
   _search.stringValue = @"";
+  if (_fresh) _lists = _fresh;
+  _fresh = nil;
+  BOOL first = _lists == nil;
   [self go:Lists with:_lists ?: @[]];
   Library(^(NSArray<Track *> *lists) {
-    if (lists.count < self->_lists.count && self->_mode == Lists) return;  // the rest is on its way
-    if (lists.count) self->_lists = lists;
+    if (!lists.count) return;
+    // Rows that you see never change places. YouTube's come in below yours, a newer library waits for the next time.
+    if (!first) return (void)(self->_fresh = lists.count >= self->_lists.count / 2 ? lists : nil);
+    self->_lists = lists;
     if (self->_mode != Lists) return;
-    self->_shown = self->_lists;
+    self->_shown = lists;
     [self->_table reloadData];
   });
 }
@@ -770,7 +873,7 @@ static NSImage *Drop(void) {
   BOOL (^add)(NSArray<Track *> *) = ^BOOL(NSArray<Track *> *page) {
     songs += page.count;
     if (self->_open == load) self->_shown = [self->_shown arrayByAddingObjectsFromArray:page];
-    if (self->_playing == load) self->_queue = [self->_queue arrayByAddingObjectsFromArray:page];
+    if (self->_playing == load) [self extend:page];
     [self->_table reloadData];
     if ([list hasPrefix:@"VLRD"] && songs >= 150) return NO;  // YouTube's mixes never end
     return self->_open == load || self->_playing == load;
