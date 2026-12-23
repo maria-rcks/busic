@@ -3,9 +3,12 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Cocoa/Cocoa.h>
 #import <MediaPlayer/MediaPlayer.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <WebKit/WebKit.h>
 
-typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art
+typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art. A playlist has the same.
+typedef NS_ENUM(NSInteger, Mode) { Queue, Search, Lists, List };
 
 static NSColor *Red(void) { return [NSColor colorWithSRGBRed:0.90 green:0.09 blue:0.20 alpha:1]; }
 
@@ -40,9 +43,32 @@ static Track *MakeTrack(id video, id title, id byline, id thumbnail) {
 
 static NSString *visitor;  // YouTube names us in every answer, and gives no audio to callers without a name
 
+static NSString *Cookie(NSString *name) {
+  for (NSHTTPCookie *c in [NSHTTPCookieStorage.sharedHTTPCookieStorage cookiesForURL:[NSURL URLWithString:@"https://music.youtube.com"]])
+    if ([c.name isEqual:name]) return c.value;
+  return nil;
+}
+
+static BOOL SignedIn(void) { return Cookie(@"SAPISID") != nil; }
+
+// How YouTube's own page proves that it may use the login: a hash of the time, one cookie and the site.
+static NSString *Proof(void) {
+  NSString *time = [NSString stringWithFormat:@"%ld", (long)NSDate.date.timeIntervalSince1970];
+  NSData *text = [[NSString stringWithFormat:@"%@ %@ https://music.youtube.com", time, Cookie(@"SAPISID")] dataUsingEncoding:NSUTF8StringEncoding];
+  unsigned char hash[CC_SHA1_DIGEST_LENGTH];
+  CC_SHA1(text.bytes, (CC_LONG)text.length, hash);
+  NSMutableString *hex = [NSMutableString stringWithFormat:@"SAPISIDHASH %@_", time];
+  for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", hash[i]];
+  return hex;
+}
+
+// Audio is asked for without the account; search, radio and playlists with it.
 static void Post(NSString *what, NSDictionary *client, NSString *agent, NSDictionary *body, void (^done)(id json)) {
   NSMutableDictionary *named = [client mutableCopy], *full = [body mutableCopy];
-  if (visitor) [named setObject:visitor forKey:@"visitorData"];
+  static NSURLSession *nobody;
+  if (!nobody) nobody = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
+  BOOL mine = !agent && SignedIn() && ![what isEqual:@"visitor_id"];
+  if (visitor && !mine) [named setObject:visitor forKey:@"visitorData"];
   [full setObject:@{@"client" : named} forKey:@"context"];
   NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://music.youtube.com/youtubei/v1/%@?prettyPrint=false", what]];
   NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
@@ -51,10 +77,14 @@ static void Post(NSString *what, NSDictionary *client, NSString *agent, NSDictio
   [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
   [request setValue:@"https://music.youtube.com" forHTTPHeaderField:@"Origin"];
   if (agent) [request setValue:agent forHTTPHeaderField:@"User-Agent"];
-  [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+  if (mine) {
+    [request setValue:Proof() forHTTPHeaderField:@"Authorization"];
+    [request setValue:@"0" forHTTPHeaderField:@"X-Goog-AuthUser"];
+  }
+  [[mine ? NSURLSession.sharedSession : nobody dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
     id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (!visitor) visitor = [json valueForKeyPath:@"responseContext.visitorData"];
+      if (!visitor && !mine) visitor = [json valueForKeyPath:@"responseContext.visitorData"];
       done(json);
     });
   }] resume];
@@ -62,10 +92,9 @@ static void Post(NSString *what, NSDictionary *client, NSString *agent, NSDictio
 
 static NSDictionary *Web(void) { return @{@"clientName" : @"WEB_REMIX", @"clientVersion" : @"1.20261215.01.00", @"hl" : @"en"}; }
 
-static void Ask(NSString *what, NSDictionary *body, void (^done)(NSArray<Track *> *)) {
-  Post(what, Web(), nil, body, ^(id json) {
+static NSArray<Track *> *Tracks(id json) {
     NSMutableArray *rows = [NSMutableArray new], *tracks = [NSMutableArray new];
-    Find(json, @"musicResponsiveListItemRenderer", rows);  // search
+    Find(json, @"musicResponsiveListItemRenderer", rows);  // search and playlists
     for (NSDictionary *row in rows) {
       NSArray *columns = row[@"flexColumns"];
       if (columns.count < 2) continue;
@@ -78,7 +107,36 @@ static void Ask(NSString *what, NSDictionary *body, void (^done)(NSArray<Track *
       Track *t = MakeTrack(row[@"videoId"], row[@"title"], row[@"longBylineText"], row[@"thumbnail"]);
       if (t && ![[tracks valueForKey:@"id"] containsObject:t[@"id"]]) [tracks addObject:t];
     }
-    done(tracks);
+    return tracks;
+}
+
+static void Ask(NSString *what, NSDictionary *body, void (^done)(NSArray<Track *> *)) {
+  Post(what, Web(), nil, body, ^(id json) { done(Tracks(json)); });
+}
+
+static void Playlists(void (^done)(NSArray<Track *> *)) {
+  Post(@"browse", Web(), nil, @{@"browseId" : @"FEmusic_liked_playlists"}, ^(id json) {
+    NSMutableArray *cards = [NSMutableArray new], *lists = [NSMutableArray new];
+    Find(json, @"musicTwoRowItemRenderer", cards);
+    for (NSDictionary *card in cards) {
+      NSString *where = [card valueForKeyPath:@"navigationEndpoint.browseEndpoint.browseId"];
+      if ([where hasPrefix:@"VL"] && ![where isEqual:@"VLLM"]) [lists addObject:MakeTrack(where, card[@"title"], card[@"subtitle"], card[@"thumbnailRenderer"])];
+    }
+    if (cards.count) [lists insertObject:@{@"id" : @"VLLM", @"title" : @"Liked music", @"artist" : @"", @"art" : @""} atIndex:0];
+    done(lists);
+  });
+}
+
+// Calls back once per page of 100 songs, until there are no more or the caller says stop.
+static void Playlist(NSDictionary *body, BOOL (^page)(NSArray<Track *> *)) {
+  Post(@"browse", Web(), nil, body, ^(id json) {
+    NSMutableArray *shelf = [NSMutableArray new], *more = [NSMutableArray new];
+    for (NSString *key in @[ @"musicPlaylistShelfRenderer", @"musicPlaylistShelfContinuation", @"continuationItems" ]) Find(json, key, shelf);
+    NSArray *tracks = Tracks(shelf);
+    Find(shelf, @"nextContinuationData", more);
+    Find(shelf, @"continuationCommand", more);
+    NSString *token = [more.lastObject valueForKey:@"continuation"] ?: [more.lastObject valueForKey:@"token"];
+    if (page(tracks) && tracks.count && token) Playlist(@{@"continuation" : token}, page);
   });
 }
 
@@ -109,7 +167,7 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
 
 #pragma mark - App
 
-@interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
+@interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, WKNavigationDelegate, WKUIDelegate>
 @end
 
 @implementation Busic {
@@ -122,7 +180,11 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
   NSButton *_play;
   NSSlider *_progress;
   AVPlayer *_player;
-  NSArray<Track *> *_queue, *_results;  // _results is nil unless a search is open
+  NSButton *_back;
+  NSWindow *_window;  // only while signing in
+  Mode _mode;
+  NSArray<Track *> *_queue, *_shown, *_lists;  // _shown is what the list has in any mode but Queue
+  NSString *_open;                             // the playlist in _shown
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
@@ -176,6 +238,10 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   _search.focusRingType = NSFocusRingTypeNone;
   _search.controlSize = NSControlSizeLarge;
 
+  _back = [self button:@"music.note.list" size:14 action:@selector(library) label:@"Playlists"];
+  NSStackView *top = [NSStackView stackViewWithViews:@[ _back, _search ]];
+  top.spacing = 6;
+
   _table = [NSTableView new];
   [_table addTableColumn:[NSTableColumn new]];
   _table.headerView = nil;
@@ -221,7 +287,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   _progress.trackFillColor = Red();
   _progress.refusesFirstResponder = YES;
 
-  NSStackView *all = [NSStackView stackViewWithViews:@[ _search, scroll, _progress, now ]];
+  NSStackView *all = [NSStackView stackViewWithViews:@[ top, scroll, _progress, now ]];
   all.orientation = NSUserInterfaceLayoutOrientationVertical;
   all.spacing = 10;
   all.edgeInsets = NSEdgeInsetsMake(12, 12, 12, 12);
@@ -292,6 +358,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
     NSMenuItem *login = [menu addItemWithTitle:@"Open at login" action:@selector(openAtLogin) keyEquivalent:@""];
     login.target = self;
     login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
+    if (SignedIn()) [menu addItemWithTitle:@"Sign out" action:@selector(signOut) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Quit busic" action:@selector(terminate:) keyEquivalent:@""];
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, button.bounds.size.height + 5) inView:button];
   } else if (_popover.shown) {
@@ -429,7 +496,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   _progress.enabled = track != nil;
   _art.image = nil;
   [_table reloadData];
-  if (track && !_results) [_table scrollRowToVisible:_index];
+  if (track && _mode == Queue) [_table scrollRowToVisible:_index];
   if (!track) return;
   NSString *big = [track[@"art"] stringByReplacingOccurrencesOfString:@"=w[0-9]+-h[0-9]+" withString:@"=w240-h240" options:NSRegularExpressionSearch range:NSMakeRange(0, track[@"art"].length)];
   NSURL *url = [NSURL URLWithString:big];
@@ -444,7 +511,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   }] resume];
 }
 
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return (_results ?: _queue).count; }
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return self.rows.count; }
 
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
   NSStackView *cell = [table makeViewWithIdentifier:@"row" owner:nil];
@@ -455,11 +522,12 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
     cell.alignment = NSLayoutAttributeLeading;
     cell.spacing = 1;
   }
-  Track *track = (_results ?: _queue)[row];
+  Track *track = self.rows[row];
   NSTextField *title = (NSTextField *)cell.views[0], *artist = (NSTextField *)cell.views[1];
   title.stringValue = track[@"title"];
   artist.stringValue = track[@"artist"];
-  title.textColor = !_results && row == _index ? Red() : NSColor.whiteColor;
+  artist.hidden = !artist.stringValue.length;
+  title.textColor = _mode != Lists && [track[@"id"] isEqual:self.current[@"id"]] && (_mode != Queue || row == _index) ? Red() : NSColor.whiteColor;
   return cell;
 }
 
@@ -468,9 +536,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 - (void)controlTextDidChange:(NSNotification *)note {
   [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(find) object:nil];
   if (_search.stringValue.length) return [self performSelector:@selector(find) withObject:nil afterDelay:0.25];
-  _results = nil;
-  [self->_table reloadData];
-  if (self.current) [_table scrollRowToVisible:_index];
+  [self go:Queue with:nil];
 }
 
 - (void)find {
@@ -478,14 +544,12 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   // params asks for songs only
   Ask(@"search", @{@"query" : query, @"params" : @"EgWKAQIIAWoKEAkQBRAKEAMQBA=="}, ^(NSArray<Track *> *found) {
     if (![self->_search.stringValue isEqual:query]) return;
-    self->_results = found;
-    [self->_table reloadData];
-    [self->_table scrollRowToVisible:0];
+    [self go:Search with:found];
   });
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)text doCommandBySelector:(SEL)command {
-  if (command == @selector(insertNewline:) && _results.count) [self choose:0];
+  if (command == @selector(insertNewline:) && _mode == Search && _shown.count) [self choose:0];
   else if (command == @selector(cancelOperation:) && !_search.stringValue.length) [_popover close];
   else return NO;
   return YES;
@@ -495,19 +559,104 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   if (_table.clickedRow >= 0) [self choose:_table.clickedRow];
 }
 
-// A search result starts a radio from that song; a song in the queue just plays.
 - (void)choose:(NSInteger)row {
-  if (_results) {
-    _queue = @[ _results[row] ];
-    _results = nil;
-    _index = 0;
-    _search.stringValue = @"";
-    [self start];
-    [self radio];
-  } else {
+  Track *track = self.rows[row];
+  if (_mode == Lists) return [self openList:track[@"id"]];
+  if (_mode == Queue) {
     _index = row;
-    [self start];
+    return [self start];
   }
+  // A search result starts a radio from that song, a playlist goes on with its next one.
+  BOOL found = _mode == Search;
+  _queue = found ? @[ track ] : _shown;
+  _index = found ? 0 : row;
+  _search.stringValue = @"";
+  [self go:Queue with:nil];
+  [self start];
+  if (found) [self radio];
+}
+
+- (NSArray<Track *> *)rows { return _mode == Queue ? _queue : _shown; }
+
+- (void)go:(Mode)mode with:(NSArray<Track *> *)rows {
+  _mode = mode;
+  _shown = rows;
+  if (mode != List) _open = nil;
+  BOOL deep = mode == Lists || mode == List;
+  _back.image = [[NSImage imageWithSystemSymbolName:deep ? @"chevron.left" : @"music.note.list" accessibilityDescription:deep ? @"Back" : @"Playlists"]
+      imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular]];
+  [_table reloadData];
+  NSInteger top = mode == Queue ? _index : 0;
+  if (top < (NSInteger)self.rows.count) [_table scrollRowToVisible:top];
+}
+
+#pragma mark - Account
+
+- (void)library {
+  if (_mode == List) return [self go:Lists with:_lists];
+  if (_mode == Lists) return [self go:Queue with:nil];
+  if (!SignedIn()) return [self signIn];
+  _search.stringValue = @"";
+  [self go:Lists with:_lists ?: @[]];
+  Playlists(^(NSArray<Track *> *lists) {
+    if (lists.count) self->_lists = lists;
+    if (self->_mode == Lists) [self go:Lists with:self->_lists ?: @[]];
+  });
+}
+
+- (void)openList:(NSString *)list {
+  [self go:List with:@[]];
+  _open = list;
+  Playlist(@{@"browseId" : list}, ^BOOL(NSArray<Track *> *page) {
+    if (![self->_open isEqual:list]) return NO;
+    self->_shown = [self->_shown arrayByAddingObjectsFromArray:page];
+    [self->_table reloadData];
+    return YES;
+  });
+}
+
+- (void)signIn {
+  WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+  config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;  // the login is kept once, with our own cookies
+  WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 460, 640) configuration:config];
+  // Google refuses to sign in inside anything that doesn't call itself a browser.
+  web.customUserAgent = @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+  web.navigationDelegate = self;
+  web.UIDelegate = self;
+  [web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"]]];
+  _window = [[NSWindow alloc] initWithContentRect:web.frame styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+  _window.releasedWhenClosed = NO;
+  _window.title = @"busic";
+  _window.contentView = web;
+  [_window center];
+  [_popover close];
+  [NSApp activateIgnoringOtherApps:YES];
+  [_window makeKeyAndOrderFront:nil];
+}
+
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+  if (![web.URL.host isEqual:@"music.youtube.com"]) return;
+  [web.configuration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+    for (NSHTTPCookie *c in cookies)
+      if ([c.domain hasSuffix:@"youtube.com"]) [NSHTTPCookieStorage.sharedHTTPCookieStorage setCookie:c];
+    if (!SignedIn() || !self->_window) return;
+    [self->_window close];
+    self->_window = nil;
+    [self->_popover showRelativeToRect:self->_item.button.bounds ofView:self->_item.button preferredEdge:NSRectEdgeMinY];
+    [self library];
+  }];
+}
+
+- (WKWebView *)webView:(WKWebView *)web createWebViewWithConfiguration:(WKWebViewConfiguration *)config
+    forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
+  [web loadRequest:action.request];
+  return nil;
+}
+
+- (void)signOut {
+  [NSHTTPCookieStorage.sharedHTTPCookieStorage removeCookiesSinceDate:NSDate.distantPast];
+  _lists = nil;
+  if (_mode == Lists || _mode == List) [self go:Queue with:nil];
 }
 
 #ifdef TEST
