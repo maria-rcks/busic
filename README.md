@@ -1,6 +1,11 @@
-# busic
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="logo/wordmark-dark.svg">
+  <img src="logo/wordmark-light.svg" alt="busic" height="56">
+</picture>
 
 A YouTube Music player that lives in the menu bar of your Mac. Click the drop, search, play.
+
+<img src="docs/busic.png" alt="busic playing a playlist" width="300">
 
 - One 110 KB program, no web page inside. It needs macOS 14 and nothing else.
 - Picking a song starts a radio of songs like it. Return plays the first result.
@@ -9,6 +14,17 @@ A YouTube Music player that lives in the menu bar of your Mac. Click the drop, s
 - Right-click the drop to open it at login, sign out or quit.
 
 It isn't in the Dock or in the app switcher. You don't need an account to search and play. It speaks YouTube's unofficial API, which can change at any time.
+
+## In numbers
+
+| | |
+|---|---|
+| Size of the app | 110 KB |
+| Download | 31 KB. The [YouTube Music desktop app](https://github.com/pear-devs/pear-desktop) is 121 MB |
+| Memory while playing | 31 MB |
+| Processor while playing | 1% of one core |
+
+Measured on an Apple silicon Mac, with the window closed.
 
 ## Build
 
