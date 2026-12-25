@@ -5,7 +5,14 @@ cd "$(dirname "$0")"
 app=busic.app/Contents
 rm -rf busic.app
 mkdir -p $app/MacOS
-clang main.m -o $app/MacOS/busic -Os -flto -fobjc-arc -mmacosx-version-min=14.0 \
+set --
+if [ "${BUSIC_BLOOD-}" = 1 ]; then
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  blood build busic --release --opt z --emit staticlib --emit-header "$dir/busic.h" -o "$dir/busic.a"
+  set -- -DBUSIC_BLOOD -I"$dir" "$dir/busic.a"
+fi
+clang main.m "$@" -o $app/MacOS/busic -Os -flto -fobjc-arc -mmacosx-version-min=14.0 \
   -framework Cocoa -framework AVFoundation -framework CoreMedia -framework MediaPlayer -framework ServiceManagement -Wl,-dead_strip -Wl,-x ${BUSIC_FLAGS-}
 strip $app/MacOS/busic
 cat > $app/Info.plist <<P

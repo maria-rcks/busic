@@ -1,0 +1,70 @@
+namespace busic
+
+/// The first high quality audio URL, or the first lower quality one.
+/// Each URL ends at a quote or a line break. A video line must never
+/// borrow the audio tag from the next line. Return byte offsets [start,end)
+/// in the upper and lower halves respectively, or zero for the master list.
+@export("busic_audio")
+pub fn audio(list: [u8]) -> u64 {
+    if list.len() > 0xffff_ffff { return 0 }
+    let scheme = b"https://"
+    // Match Foundation's order, including when both tags occur in one URL.
+    for target in [b"/itag/234/", b"/itag/233/"] {
+        let at: u64 = 0
+        let start: u64 = 0
+        let end: u64 = 0
+        while at + target.len() < list.len() {
+            let tag = std.bytes.find(list, at, list.len(), target)
+            let after = tag + target.len()
+            if after >= list.len() { break }
+            // The final slash can also start the next tag.
+            at = after - 1
+
+            // Reuse the bounds for any later tag in this quoted or bare field.
+            if tag >= end {
+                let field = tag
+                while field > 0 {
+                    let c = list[field - 1]
+                    if c == '"' || c == '\r' || c == '\n' { break }
+                    field -= 1
+                }
+                end = after
+                while end < list.len() {
+                    let c = list[end]
+                    if c == '"' || c == '\r' || c == '\n' { break }
+                    end += 1
+                }
+                start = std.bytes.find(list, field, end, scheme)
+            }
+            // Both sides of the tag need at least one byte.
+            if tag > start + scheme.len() && after < end {
+                // Foundation decodes the whole playlist, including comments.
+                std.bytes.validate_utf8(list) ?? { return 0 }
+                return (start << 32) | end
+            }
+        }
+    }
+    0
+}
+
+test "audio selection stays within one URI and prefers 234" {
+    assert audio(b"") == 0
+    assert audio(b"https://x/itag/234/") == 0
+    assert audio(b"https://x/itag/2345/a") == 0
+    assert audio(b"https://x/itag/233/a\n") == 20
+    assert audio(b"https://x/itag/233/a\r\nhttps://x/itag/234/b") == (22u64 << 32) + 42
+    assert audio(b"URI=\"https://x/itag/234/a\",OTHER") == (5u64 << 32) + 25
+    assert audio(b"https://x/itag/230/path/itag/234/audio") == 38
+    assert audio(b"https://x/itag/23/itag/234/a") == 28
+    assert audio(b"https://x/itag/2345/itag/233/a\rhttps://y/itag/233/b") == 30
+    assert audio(b"https://x/itag/233/a\"https://y/itag/233/itag/234/b\"https://z/itag/234/c") == (21u64 << 32) + 50
+    assert audio(b"https://x/itag/233/a/itag/234/\nhttps://y/itag/234/b") == (31u64 << 32) + 51
+    assert audio(b"https:///itag/234/a") == 0
+    assert audio(b"https:///itag/234/itag/234/a") == 28
+    assert audio(b"/itag/234/https://x/itag/234/b") == (10u64 << 32) + 30
+    assert audio(b"https://x/itag/230/a\"/itag/234/b") == 0
+    assert audio(b"https://x/itag/230/a\r/itag/234/b") == 0
+    assert audio(b"https://x/itag/230/a\n/itag/233/b") == 0
+    assert audio(b"https://x/itag/230/a/itag/2345/b/itag/233/\"c") == 0
+    assert audio(b"#\xff\nhttps://x/itag/234/a") == 0
+}
