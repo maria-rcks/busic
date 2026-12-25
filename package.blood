@@ -1,0 +1,4 @@
+Package {
+    name: "busic"
+    ffi: Ffi { symbols: ["busic_audio"] }
+}

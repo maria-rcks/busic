@@ -4,6 +4,9 @@
 #import <Cocoa/Cocoa.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <ServiceManagement/ServiceManagement.h>
+#ifdef BUSIC_BLOOD
+#include "busic.h"
+#endif
 
 typedef NSDictionary<NSString *, NSString *> Track;  // id, title, artist, art. A playlist has the same, a heading only a title.
 typedef NS_ENUM(NSInteger, Mode) { Queue, Search, Lists, List };
@@ -271,14 +274,23 @@ static void Stream(NSString *video, void (^done)(NSURL *)) {
     if (!url) return done(nil);
     [[Net() dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
       // The list also has video. Take the better sound on its own, or the other one, or everything.
-      NSString *list = [[NSString alloc] initWithData:data ?: NSData.data encoding:NSUTF8StringEncoding];
       NSURL *best = url;
+#ifdef BUSIC_BLOOD
+      uint64_t span = busic_audio(data.bytes, data.length);
+      if (span) {
+        NSUInteger start = span >> 32, end = (uint32_t)span;
+        NSString *address = [[NSString alloc] initWithBytes:(const uint8_t *)data.bytes + start length:end - start encoding:NSUTF8StringEncoding];
+        if (address) best = [NSURL URLWithString:address] ?: url;
+      }
+#else
+      NSString *list = [[NSString alloc] initWithData:data ?: NSData.data encoding:NSUTF8StringEncoding] ?: @"";
       for (NSString *kind in @[ @"234", @"233" ]) {
-        NSRange found = [list rangeOfString:[NSString stringWithFormat:@"https://[^\"]+/itag/%@/[^\"]+", kind] options:NSRegularExpressionSearch];
+        NSRange found = [list rangeOfString:[NSString stringWithFormat:@"https://[^\"\r\n]+/itag/%@/[^\"\r\n]+", kind] options:NSRegularExpressionSearch];
         if (found.location == NSNotFound) continue;
-        best = [NSURL URLWithString:[list substringWithRange:found]];
+        best = [NSURL URLWithString:[list substringWithRange:found]] ?: url;
         break;
       }
+#endif
       dispatch_async(dispatch_get_main_queue(), ^{ done(best); });
     }] resume];
   });

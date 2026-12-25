@@ -1,0 +1,34 @@
+namespace busic
+
+/// The first high quality audio URL, or the first lower quality one.
+/// Each URL ends at a quote or a line break. A video line must never
+/// borrow the audio tag from the next line. Return byte offsets [start,end)
+/// in the upper and lower halves respectively, or zero for the master list.
+@export("busic_audio")
+pub fn audio(list: [u8]) -> u64 {
+    if list.len() > 0xffff_ffff { return 0 }
+    let at: u64 = 0
+    let fallback: u64 = 0
+    while at < list.len() {
+        let start = std.bytes.find(list, at, list.len(), b"https://")
+        if start == list.len() { break }
+        let end = std.bytes.find_byte3(list, start, list.len(), '"', '\r', '\n')
+        let tag = std.bytes.find(list, start + 8, end, b"/itag/23")
+        if tag > start + 8 && tag + 10 < end && list[tag + 9] == '/' {
+            let span = (start << 32) | end
+            if list[tag + 8] == '4' { return span }
+            if list[tag + 8] == '3' && fallback == 0 { fallback = span }
+        }
+        at = end + 1
+    }
+    fallback
+}
+
+test "audio selection stays within one URI and prefers 234" {
+    assert audio(b"") == 0
+    assert audio(b"https://x/itag/234/") == 0
+    assert audio(b"https://x/itag/2345/a") == 0
+    assert audio(b"https://x/itag/233/a\n") == 20
+    assert audio(b"https://x/itag/233/a\r\nhttps://x/itag/234/b") == (22u64 << 32) + 42
+    assert audio(b"URI=\"https://x/itag/234/a\",OTHER") == (5u64 << 32) + 25
+}
