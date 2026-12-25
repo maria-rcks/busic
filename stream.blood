@@ -37,7 +37,11 @@ pub fn audio(list: [u8]) -> u64 {
                 start = std.bytes.find(list, field, end, scheme)
             }
             // Both sides of the tag need at least one byte.
-            if tag > start + scheme.len() && after < end { return (start << 32) | end }
+            if tag > start + scheme.len() && after < end {
+                // Foundation decodes the whole playlist, including comments.
+                std.bytes.validate_utf8(list) ?? { return 0 }
+                return (start << 32) | end
+            }
         }
     }
     0
@@ -62,4 +66,5 @@ test "audio selection stays within one URI and prefers 234" {
     assert audio(b"https://x/itag/230/a\r/itag/234/b") == 0
     assert audio(b"https://x/itag/230/a\n/itag/233/b") == 0
     assert audio(b"https://x/itag/230/a/itag/2345/b/itag/233/\"c") == 0
+    assert audio(b"#\xff\nhttps://x/itag/234/a") == 0
 }
