@@ -507,6 +507,7 @@ static NSImage *Drop(void) {
         [[NSSet setWithArray:order] isEqualToSet:[NSSet setWithArray:_order]])
       _order = [order mutableCopy];
   }
+  [self sanitizeQueue];
   _loop = MIN(MAX([kept integerForKey:@"loop"], 0), 2);
   if ([kept objectForKey:@"volume"]) _volume.doubleValue = [kept doubleForKey:@"volume"];
   [self controls];
@@ -660,6 +661,40 @@ static NSImage *Drop(void) {
   }
   _queue = queue;
   [self saveQueue];
+}
+
+- (void)sanitizeQueue {
+  NSMutableArray *queue = [_queue mutableCopy];
+  NSMutableIndexSet *removed = [NSMutableIndexSet indexSet];
+  for (NSInteger i = (NSInteger)_queue.count - 1; i >= 0; i--) {
+    Track *row = _queue[i];
+    NSString *video = [row isKindOfClass:NSDictionary.class] ? row[@"id"] : nil;
+    if (![video isKindOfClass:NSString.class] || ![video stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+      if (_shuffle) [removed addIndex:_order[i].unsignedIntegerValue];
+      [_order removeObjectAtIndex:i];
+      [queue removeObjectAtIndex:i];
+      if (i < _index) _index--;
+      continue;
+    }
+    BOOL title = [row[@"title"] isKindOfClass:NSString.class];
+    BOOL artist = [row[@"artist"] isKindOfClass:NSString.class];
+    BOOL art = [row[@"art"] isKindOfClass:NSString.class];
+    if (title && artist && art) continue;
+    NSMutableDictionary *track = [row mutableCopy];
+    if (!title) track[@"title"] = @"";
+    if (!artist) track[@"artist"] = @"";
+    if (!art) track[@"art"] = @"";
+    queue[i] = track;
+  }
+  // Close gaps in the original positions without matching duplicate tracks by id.
+  if (removed.count) {
+    for (NSUInteger i = 0; i < _order.count; i++) {
+      NSUInteger position = _order[i].unsignedIntegerValue;
+      _order[i] = @(position - [removed countOfIndexesInRange:NSMakeRange(0, position)]);
+    }
+  }
+  _queue = queue;
+  _index = MIN(_index, MAX(0, (NSInteger)_queue.count - 1));
 }
 
 - (void)resetOrder {
