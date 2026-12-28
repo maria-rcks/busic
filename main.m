@@ -354,6 +354,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
+  NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
   NSUInteger _startRequest;
@@ -487,6 +488,7 @@ static NSImage *Drop(void) {
 
   _links = [NSMutableDictionary new];
   _linkTimes = [NSMutableDictionary new];
+  _linkRequests = [NSMutableDictionary new];
   _queue = [NSUserDefaults.standardUserDefaults arrayForKey:@"queue"] ?: @[];
   _index = MAX(0, MIN([NSUserDefaults.standardUserDefaults integerForKey:@"index"], (NSInteger)_queue.count - 1));
   _player = [AVPlayer new];
@@ -574,9 +576,14 @@ static NSImage *Drop(void) {
 // Links work for about six hours.
 - (void)link:(NSString *)video then:(void (^)(NSURL *))done {
   if (_links[video] && -_linkTimes[video].timeIntervalSinceNow < 4 * 3600) return done(_links[video]);
+  NSObject *request = [NSObject new];
+  _linkRequests[video] = request;
   Stream(video, ^(NSURL *url) {
-    self->_links[video] = url;
-    self->_linkTimes[video] = NSDate.date;
+    if (self->_linkRequests[video] == request) {
+      [self->_linkRequests removeObjectForKey:video];
+      self->_links[video] = url;
+      self->_linkTimes[video] = url ? NSDate.date : nil;
+    }
     done(url);
   });
 }
