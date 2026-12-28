@@ -570,14 +570,18 @@ static NSImage *Drop(void) {
   });
 }
 
+- (void)saveQueue {
+  [NSUserDefaults.standardUserDefaults setObject:_queue forKey:@"queue"];
+  [NSUserDefaults.standardUserDefaults setInteger:_index forKey:@"index"];
+}
+
 - (void)start {
   [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(next) object:nil];
   Track *track = self.current;
   if (!track) return;
   [_player replaceCurrentItemWithPlayerItem:nil];
   [self show];
-  [NSUserDefaults.standardUserDefaults setObject:_queue forKey:@"queue"];
-  [NSUserDefaults.standardUserDefaults setInteger:_index forKey:@"index"];
+  [self saveQueue];
   [self link:track[@"id"] then:^(NSURL *url) {
     if (self.current != track) return;  // something else was picked meanwhile
     if (!url) {
@@ -647,9 +651,10 @@ static NSImage *Drop(void) {
   else if (_straight) {
     _queue = _straight;
     _straight = nil;
-    NSUInteger at = [[_queue valueForKey:@"id"] indexOfObject:now[@"id"] ?: @""];
+    NSUInteger at = [_queue indexOfObjectIdenticalTo:now];
     _index = at == NSNotFound ? 0 : at;
   }
+  [self saveQueue];
   [self controls];
   if (_mode == Queue) [self go:Queue with:nil];
 }
@@ -687,7 +692,7 @@ static NSImage *Drop(void) {
     NSArray *have = [self->_queue valueForKey:@"id"];
     NSPredicate *fresh = [NSPredicate predicateWithBlock:^BOOL(Track *t, NSDictionary *b) { return ![have containsObject:t[@"id"]]; }];
     [self extend:[more filteredArrayUsingPredicate:fresh]];
-    [NSUserDefaults.standardUserDefaults setObject:self->_queue forKey:@"queue"];
+    [self saveQueue];
     [self->_table reloadData];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
   });
