@@ -343,7 +343,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSString *_code;  // what the browser is being asked to allow
   Mode _mode;
   NSArray<Track *> *_queue, *_shown, *_lists;  // _shown is what the list has in any mode but Queue
-  NSArray<Track *> *_straight;  // _queue in its own order, while shuffled
+  NSMutableArray<NSNumber *> *_order;  // original position of each shuffled row, including repeats
   NSArray<Track *> *_fresh;     // a newer library, shown the next time it opens
   BOOL _shuffle;
   NSInteger _loop;    // 0 off, 1 the queue, 2 the song
@@ -494,6 +494,15 @@ static NSImage *Drop(void) {
   controller.view = [self layout];
   NSUserDefaults *kept = NSUserDefaults.standardUserDefaults;
   _shuffle = [kept boolForKey:@"shuffle"];
+  if (_shuffle) {
+    NSDictionary *saved = [kept dictionaryForKey:@"shuffleOrder"];
+    NSArray *order = saved[@"positions"];
+    [self resetOrder];
+    // Older saves have no order. Ignore stale or incomplete permutations too.
+    if ([saved[@"queue"] isEqual:_queue] && [order isKindOfClass:NSArray.class] && order.count == _queue.count &&
+        [[NSSet setWithArray:order] isEqualToSet:[NSSet setWithArray:_order]])
+      _order = [order mutableCopy];
+  }
   _loop = MIN(MAX([kept integerForKey:@"loop"], 0), 2);
   if ([kept objectForKey:@"volume"]) _volume.doubleValue = [kept doubleForKey:@"volume"];
   [self controls];
@@ -573,6 +582,8 @@ static NSImage *Drop(void) {
 - (void)saveQueue {
   [NSUserDefaults.standardUserDefaults setObject:_queue forKey:@"queue"];
   [NSUserDefaults.standardUserDefaults setInteger:_index forKey:@"index"];
+  if (_order) [NSUserDefaults.standardUserDefaults setObject:@{@"queue" : _queue, @"positions" : _order} forKey:@"shuffleOrder"];
+  else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"shuffleOrder"];
 }
 
 - (void)start {
@@ -622,37 +633,44 @@ static NSImage *Drop(void) {
 // Fills up what comes after the last song with songs like it.
 // Puts more songs into the queue. While shuffled, each goes anywhere among those still to come.
 - (void)extend:(NSArray<Track *> *)more {
-  if (_shuffle) _straight = [_straight ?: _queue arrayByAddingObjectsFromArray:more];
   NSMutableArray *queue = [_queue mutableCopy];
   for (Track *track in more) {
     NSUInteger next = MIN((NSUInteger)_index + 1, queue.count);
-    [queue insertObject:track atIndex:_shuffle ? next + arc4random_uniform((uint32_t)(queue.count - next + 1)) : queue.count];
+    NSUInteger at = _shuffle ? next + arc4random_uniform((uint32_t)(queue.count - next + 1)) : queue.count;
+    [_order insertObject:@(queue.count) atIndex:at];
+    [queue insertObject:track atIndex:at];
   }
   _queue = queue;
+  [self saveQueue];
+}
+
+- (void)resetOrder {
+  _order = [NSMutableArray arrayWithCapacity:_queue.count];
+  for (NSUInteger i = 0; i < _queue.count; i++) [_order addObject:@(i)];
 }
 
 // Leaves the song that plays and mixes all others behind it.
 - (void)mix {
-  Track *now = self.current;
-  if (!now) return;
-  _straight = _queue;
-  NSMutableArray *queue = [_queue mutableCopy];
-  [queue removeObjectAtIndex:_index];
-  for (NSUInteger i = queue.count; i > 1; i--) [queue exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
-  [queue insertObject:now atIndex:0];
+  [self resetOrder];
+  if (!_queue.count) return;
+  [_order removeObjectAtIndex:_index];
+  for (NSUInteger i = _order.count; i > 1; i--) [_order exchangeObjectAtIndex:i - 1 withObjectAtIndex:arc4random_uniform((uint32_t)i)];
+  [_order insertObject:@(_index) atIndex:0];
+  NSMutableArray *queue = [NSMutableArray arrayWithCapacity:_queue.count];
+  for (NSNumber *position in _order) [queue addObject:_queue[position.unsignedIntegerValue]];
   _queue = queue;
   _index = 0;
 }
 
 - (void)shuffle {
   _shuffle = !_shuffle;
-  Track *now = self.current;
   if (_shuffle) [self mix];
-  else if (_straight) {
-    _queue = _straight;
-    _straight = nil;
-    NSUInteger at = [_queue indexOfObjectIdenticalTo:now];
-    _index = at == NSNotFound ? 0 : at;
+  else {
+    NSMutableArray *queue = [_queue mutableCopy];
+    for (NSUInteger i = 0; i < _queue.count; i++) queue[_order[i].unsignedIntegerValue] = _queue[i];
+    _queue = queue;
+    _index = _queue.count ? _order[_index].integerValue : 0;
+    _order = nil;
   }
   [self saveQueue];
   [self controls];
@@ -692,7 +710,6 @@ static NSImage *Drop(void) {
     NSArray *have = [self->_queue valueForKey:@"id"];
     NSPredicate *fresh = [NSPredicate predicateWithBlock:^BOOL(Track *t, NSDictionary *b) { return ![have containsObject:t[@"id"]]; }];
     [self extend:[more filteredArrayUsingPredicate:fresh]];
-    [self saveQueue];
     [self->_table reloadData];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
   });
@@ -825,7 +842,6 @@ static NSImage *Drop(void) {
   _queue = found ? @[ track ] : _shown;
   _index = found ? 0 : row;
   _playing = found ? nil : _open;
-  _straight = nil;
   if (_shuffle) [self mix];
   _search.stringValue = @"";
   [self go:Queue with:nil];
