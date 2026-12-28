@@ -682,9 +682,13 @@ static NSImage *Drop(void) {
 
 - (void)seek {
   _transportGeneration++;
-  _waitingForMore = NO;
   CMTime length = _player.currentItem.duration;
-  if (CMTIME_IS_NUMERIC(length)) [_player seekToTime:CMTimeMultiplyByFloat64(length, _progress.doubleValue)];
+  if (!CMTIME_IS_NUMERIC(length)) {
+    if (_waitingForMore) _pausedByUser = YES;
+    return;
+  }
+  _waitingForMore = NO;
+  [_player seekToTime:CMTimeMultiplyByFloat64(length, _progress.doubleValue)];
 }
 
 // Fills up what comes after the last song with songs like it.
