@@ -673,8 +673,9 @@ static NSImage *Drop(void) {
 }
 
 - (void)next {
-  _transportGeneration++;
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
+  if (last && !_loop && !_waitingForMore && !_retried && _player.currentItem.status == AVPlayerItemStatusFailed) return;
+  _transportGeneration++;
   if (last && !_loop) {
     // Keep the finished item rewindable, but stop waiting for an automatic advance.
     if (_waitingForMore) _pausedByUser = YES;
