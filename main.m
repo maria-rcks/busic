@@ -354,6 +354,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
+  NSURL *_activeLink;
   BOOL _retried;
   NSUInteger _startRequest;
 }
@@ -608,6 +609,7 @@ static NSImage *Drop(void) {
       });
       return;
     }
+    self->_activeLink = url;
     [self->_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
     [self->_player play];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
@@ -744,8 +746,11 @@ static NSImage *Drop(void) {
     if (item == self->_player.currentItem && item.status == AVPlayerItemStatusFailed) {
       NSString *video = self.current[@"id"];
       [self->_player replaceCurrentItemWithPlayerItem:nil];
+      if (self->_links[video] == self->_activeLink) {
+        [self->_links removeObjectForKey:video];
+        [self->_linkTimes removeObjectForKey:video];
+      }
       if (self->_retried) return [self next];
-      [self->_links removeObjectForKey:video];
       [self startAsRetry:YES];
     }
   });
