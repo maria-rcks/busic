@@ -686,10 +686,12 @@ static NSImage *Drop(void) {
 }
 
 - (void)previous {
-  if (_index == 0 && !_player.currentItem) return;
+  AVPlayerItem *item = _player.currentItem;
+  BOOL rewind = _index == 0 || CMTimeGetSeconds(_player.currentTime) > 4;
+  if (rewind && (!item || item.status == AVPlayerItemStatusFailed)) return;
   _transportGeneration++;
   _waitingForMore = NO;
-  if (CMTimeGetSeconds(_player.currentTime) > 4 || _index == 0) return [_player seekToTime:kCMTimeZero];
+  if (rewind) return [_player seekToTime:kCMTimeZero];
   _index--;
   [self start];
 }
