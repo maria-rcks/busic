@@ -974,6 +974,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)pick {
+  if (_mode == Search && _shownSearchGeneration != _searchGeneration) return;
   // The second click of a double one, or one meant for the rows that were just here, must not pick a song.
   if (NSApp.currentEvent.clickCount > 1 || -_changed.timeIntervalSinceNow < 0.35) return;
   if (_table.clickedRow >= 0) [self choose:_table.clickedRow];
