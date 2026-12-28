@@ -693,12 +693,12 @@ static NSImage *Drop(void) {
 }
 
 - (void)seek {
-  _transportGeneration++;
   CMTime length = _player.currentItem.duration;
   if (!CMTIME_IS_NUMERIC(length) || length.value <= 0) {
     if (_waitingForMore) _pausedByUser = YES;
     return;
   }
+  _transportGeneration++;
   _waitingForMore = NO;
   [_player seekToTime:CMTimeMultiplyByFloat64(length, _progress.doubleValue)];
 }
