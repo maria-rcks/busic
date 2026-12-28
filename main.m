@@ -771,7 +771,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)shuffle {
-  _transportGeneration++;
+  if (_player.currentItem) _transportGeneration++;
   if (_waitingForMore) _pausedByUser = YES;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
