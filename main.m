@@ -334,6 +334,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSPopover *_popover;
   NSSearchField *_search;
   NSUInteger _searchGeneration;
+  NSUInteger _libraryGeneration;
   NSTableView *_table;
   NSTextField *_title, *_artist;
   NSImageView *_art;
@@ -946,9 +947,10 @@ static NSImage *Drop(void) {
   if (_fresh) _lists = _fresh;
   _fresh = nil;
   BOOL first = _lists == nil;
+  NSUInteger generation = ++_libraryGeneration;
   [self go:Lists with:_lists ?: @[]];
   Library(^(NSArray<Track *> *lists) {
-    if (!lists.count) return;
+    if (self->_libraryGeneration != generation || !lists.count) return;
     // Rows that you see never change places. YouTube's come in below yours, a newer library waits for the next time.
     if (!first) return (void)(self->_fresh = lists.count >= self->_lists.count / 2 ? lists : nil);
     self->_lists = lists;
