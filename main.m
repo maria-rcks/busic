@@ -358,6 +358,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSURL *_activeLink;
   BOOL _retried;
   NSUInteger _startRequest;
+  NSUInteger _queueGeneration;
 }
 
 static NSImage *Drop(void) {
@@ -761,9 +762,10 @@ static NSImage *Drop(void) {
 }
 
 - (void)radio {
+  NSUInteger generation = _queueGeneration;
   Track *seed = _queue.lastObject;
   Ask(@"next", @{@"videoId" : seed[@"id"], @"playlistId" : [@"RDAMVM" stringByAppendingString:seed[@"id"]], @"isAudioOnly" : @YES}, ^(NSArray<Track *> *more) {
-    if (self->_queue.lastObject != seed) return;
+    if (self->_queueGeneration != generation || self->_queue.lastObject != seed) return;
     NSMutableSet *have = [NSMutableSet setWithArray:[self->_queue valueForKey:@"id"]];
     NSMutableArray *fresh = [NSMutableArray new];
     for (Track *track in more) {
@@ -904,6 +906,7 @@ static NSImage *Drop(void) {
   }
   // A search result starts a radio from that song, a playlist goes on with its next one.
   BOOL found = _mode == Search;
+  _queueGeneration++;
   _queue = found ? @[ track ] : _shown;
   _index = found ? 0 : row;
   _playing = found ? nil : _open;
