@@ -525,7 +525,7 @@ static NSImage *Drop(void) {
   [_player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2) queue:dispatch_get_main_queue() usingBlock:^(CMTime t) { [me tick]; }];
   [_player addObserver:self forKeyPath:@"timeControlStatus" options:0 context:nil];
   [_player addObserver:self forKeyPath:@"currentItem.status" options:0 context:nil];
-  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
 
   MPRemoteCommandCenter *keys = MPRemoteCommandCenter.sharedCommandCenter;
   MPRemoteCommandHandlerStatus (^ok)(void (^)(void)) = ^(void (^act)(void)) { act(); return MPRemoteCommandHandlerStatusSuccess; };
@@ -701,10 +701,14 @@ static NSImage *Drop(void) {
 }
 
 // At the end of a song.
-- (void)ended {
-  if (_loop != 2) return [self next];
-  [_player seekToTime:kCMTimeZero];
-  [_player play];
+- (void)ended:(NSNotification *)note {
+  id item = note.object;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    if (!item || item != self->_player.currentItem) return;
+    if (self->_loop != 2) return [self next];
+    [self->_player seekToTime:kCMTimeZero];
+    [self->_player play];
+  });
 }
 
 - (void)radio {
