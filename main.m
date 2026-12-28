@@ -661,9 +661,12 @@ static NSImage *Drop(void) {
 
 - (void)next {
   _transportGeneration++;
-  _waitingForMore = NO;
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
-  if (last && !_loop) return;
+  if (last && !_loop) {
+    // Keep the finished item rewindable, but stop waiting for an automatic advance.
+    if (_waitingForMore) _pausedByUser = YES;
+    return;
+  }
   _index = last ? 0 : _index + 1;
   [self start];
   if (_index + 3 > (NSInteger)_queue.count && !_loop) [self radio];
