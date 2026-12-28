@@ -618,8 +618,9 @@ static NSImage *Drop(void) {
     if (self->_startRequest != request || self.current != track) return;
     if (!url) {
       self->_artist.stringValue = @"Can't play this one";
+      NSUInteger transport = self->_transportGeneration;
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (self->_startRequest == request) [self next];
+        if (self->_startRequest == request && self->_transportGeneration == transport) [self next];
       });
       return;
     }
