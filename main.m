@@ -755,7 +755,7 @@ static NSImage *Drop(void) {
 
 - (void)shuffle {
   _transportGeneration++;
-  _waitingForMore = NO;
+  if (_waitingForMore) _pausedByUser = YES;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
   else {
@@ -772,7 +772,7 @@ static NSImage *Drop(void) {
 
 - (void)loop {
   _transportGeneration++;
-  _waitingForMore = NO;
+  if (_waitingForMore) _pausedByUser = YES;
   _loop = (_loop + 1) % 3;
   [self controls];
 }
