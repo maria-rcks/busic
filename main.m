@@ -333,7 +333,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSStatusItem *_item;
   NSPopover *_popover;
   NSSearchField *_search;
-  NSUInteger _searchGeneration;
+  NSUInteger _searchGeneration, _shownSearchGeneration;
   NSUInteger _libraryGeneration;
   NSTableView *_table;
   NSTextField *_title, *_artist;
@@ -957,12 +957,13 @@ static NSImage *Drop(void) {
   // params asks for songs only
   Ask(@"search", @{@"query" : query, @"params" : @"EgWKAQIIAWoKEAkQBRAKEAMQBA=="}, ^(NSArray<Track *> *found) {
     if (self->_searchGeneration != generation || ![self->_search.stringValue isEqual:query]) return;
+    self->_shownSearchGeneration = generation;
     [self go:Search with:found];
   });
 }
 
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)text doCommandBySelector:(SEL)command {
-  if (command == @selector(insertNewline:) && _mode == Search && _shown.count) [self choose:0];
+  if (command == @selector(insertNewline:) && _mode == Search && _shownSearchGeneration == _searchGeneration && _shown.count) [self choose:0];
   else if (command == @selector(cancelOperation:) && !_search.stringValue.length) [_popover close];
   else return NO;
   return YES;
