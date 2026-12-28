@@ -685,6 +685,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)previous {
+  if (_index == 0 && !_player.currentItem) return;
   _transportGeneration++;
   _waitingForMore = NO;
   if (CMTimeGetSeconds(_player.currentTime) > 4 || _index == 0) return [_player seekToTime:kCMTimeZero];
