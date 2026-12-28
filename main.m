@@ -697,8 +697,9 @@ static NSImage *Drop(void) {
 }
 
 - (void)seek {
-  CMTime length = _player.currentItem.duration;
-  if (!CMTIME_IS_NUMERIC(length) || length.value <= 0) {
+  AVPlayerItem *item = _player.currentItem;
+  CMTime length = item.duration;
+  if (item.status == AVPlayerItemStatusFailed || !CMTIME_IS_NUMERIC(length) || length.value <= 0) {
     if (_waitingForMore) _pausedByUser = YES;
     return;
   }
