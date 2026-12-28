@@ -355,6 +355,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
   NSString *_retried;
+  NSUInteger _startRequest;
 }
 
 static NSImage *Drop(void) {
@@ -587,17 +588,20 @@ static NSImage *Drop(void) {
 }
 
 - (void)start {
-  [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(next) object:nil];
+  NSUInteger request = ++_startRequest;
   Track *track = self.current;
   if (!track) return;
   [_player replaceCurrentItemWithPlayerItem:nil];
   [self show];
   [self saveQueue];
   [self link:track[@"id"] then:^(NSURL *url) {
-    if (self.current != track) return;  // something else was picked meanwhile
+    if (self->_startRequest != request || self.current != track) return;
     if (!url) {
       self->_artist.stringValue = @"Can't play this one";
-      return [self performSelector:@selector(next) withObject:nil afterDelay:1];
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (self->_startRequest == request) [self next];
+      });
+      return;
     }
     [self->_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
     [self->_player play];
