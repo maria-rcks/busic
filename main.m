@@ -354,7 +354,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
-  NSString *_retried;
+  BOOL _retried;
   NSUInteger _startRequest;
 }
 
@@ -588,6 +588,11 @@ static NSImage *Drop(void) {
 }
 
 - (void)start {
+  [self startAsRetry:NO];
+}
+
+- (void)startAsRetry:(BOOL)retry {
+  _retried = retry;
   NSUInteger request = ++_startRequest;
   Track *track = self.current;
   if (!track) return;
@@ -729,19 +734,19 @@ static NSImage *Drop(void) {
 }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+  AVPlayerItem *item = _player.currentItem;
   dispatch_async(dispatch_get_main_queue(), ^{
     BOOL paused = self->_player.timeControlStatus == AVPlayerTimeControlStatusPaused;
     self->_play.image = [[NSImage imageWithSystemSymbolName:paused ? @"play.fill" : @"pause.fill" accessibilityDescription:paused ? @"Play" : @"Pause"]
         imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightRegular]];
     [self announce];
     // A link that went bad gets one new try, then the next song.
-    if (self->_player.currentItem.status == AVPlayerItemStatusFailed) {
+    if (item == self->_player.currentItem && item.status == AVPlayerItemStatusFailed) {
       NSString *video = self.current[@"id"];
       [self->_player replaceCurrentItemWithPlayerItem:nil];
-      if ([self->_retried isEqual:video]) return [self next];
-      self->_retried = video;
+      if (self->_retried) return [self next];
       [self->_links removeObjectForKey:video];
-      [self start];
+      [self startAsRetry:YES];
     }
   });
 }
