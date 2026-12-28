@@ -638,6 +638,7 @@ static NSImage *Drop(void) {
 - (void)play {
   if (_starting || (!_pausedByUser && _player.currentItem && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
   _transportGeneration++;
+  if (_waitingForMore) [_player seekToTime:kCMTimeZero];
   _waitingForMore = NO;
   _pausedByUser = NO;
   if (!_player.currentItem) [self start];
@@ -647,7 +648,6 @@ static NSImage *Drop(void) {
 - (void)pause {
   if (_pausedByUser) return;
   _transportGeneration++;
-  _waitingForMore = NO;
   _pausedByUser = YES;
   _startRequest++;
   _starting = NO;
@@ -819,7 +819,7 @@ static NSImage *Drop(void) {
     }
     [self extend:fresh];
     [self->_table reloadData];
-    if (self->_waitingForMore && fresh.count) return [self next];
+    if (self->_waitingForMore && !self->_pausedByUser && fresh.count) return [self next];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
   });
 }
@@ -1016,7 +1016,7 @@ static NSImage *Drop(void) {
     if (self->_open == load) self->_shown = [self->_shown arrayByAddingObjectsFromArray:page];
     if (self->_playing == load) {
       [self extend:page];
-      if (self->_waitingForMore && page.count) [self next];
+      if (self->_waitingForMore && !self->_pausedByUser && page.count) [self next];
     }
     [self->_table reloadData];
     if ([list hasPrefix:@"VLRD"] && songs >= 150) return NO;  // YouTube's mixes never end
