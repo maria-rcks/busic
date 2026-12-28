@@ -359,6 +359,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
+  BOOL _starting, _pausedByUser;
   NSUInteger _startRequest;
   NSUInteger _queueGeneration;
   BOOL _waitingForMore;
@@ -539,8 +540,8 @@ static NSImage *Drop(void) {
   MPRemoteCommandCenter *keys = MPRemoteCommandCenter.sharedCommandCenter;
   MPRemoteCommandHandlerStatus (^ok)(void (^)(void)) = ^(void (^act)(void)) { act(); return MPRemoteCommandHandlerStatusSuccess; };
   [keys.togglePlayPauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me toggle]; }); }];
-  [keys.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me toggle]; }); }];
-  [keys.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me toggle]; }); }];
+  [keys.playCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me play]; }); }];
+  [keys.pauseCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me pause]; }); }];
   [keys.nextTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me next]; }); }];
   [keys.previousTrackCommand addTargetWithHandler:^(MPRemoteCommandEvent *e) { return ok(^{ [me previous]; }); }];
 
@@ -611,12 +612,15 @@ static NSImage *Drop(void) {
   NSUInteger request = ++_startRequest;
   NSUInteger transport = _transportGeneration;
   Track *track = self.current;
+  _starting = track != nil;
+  _pausedByUser = NO;
   if (!track) return;
   [_player replaceCurrentItemWithPlayerItem:nil];
   [self show];
   [self saveQueue];
   [self link:track[@"id"] then:^(NSURL *url) {
     if (self->_startRequest != request || self.current != track) return;
+    self->_starting = NO;
     if (!url) {
       self->_artist.stringValue = @"Can't play this one";
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -631,12 +635,28 @@ static NSImage *Drop(void) {
   }];
 }
 
-- (void)toggle {
+- (void)play {
+  if (_starting || (!_pausedByUser && _player.currentItem && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
   _transportGeneration++;
   _waitingForMore = NO;
+  _pausedByUser = NO;
   if (!_player.currentItem) [self start];
-  else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [_player play];
-  else [_player pause];
+  else [_player play];
+}
+
+- (void)pause {
+  if (_pausedByUser) return;
+  _transportGeneration++;
+  _waitingForMore = NO;
+  _pausedByUser = YES;
+  _startRequest++;
+  _starting = NO;
+  [_player pause];
+}
+
+- (void)toggle {
+  if (_starting || (_player.currentItem && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) [self pause];
+  else [self play];
 }
 
 - (void)next {
@@ -774,7 +794,7 @@ static NSImage *Drop(void) {
   NSUInteger transport = _transportGeneration;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (!item || item != self->_player.currentItem) return;
-    if (transport != self->_transportGeneration) return;
+    if (self->_pausedByUser || transport != self->_transportGeneration) return;
     if (!self->_loop && self->_index + 1 == (NSInteger)self->_queue.count) {
       self->_waitingForMore = YES;
       return;
@@ -821,7 +841,7 @@ static NSImage *Drop(void) {
         [self->_links removeObjectForKey:video];
         [self->_linkTimes removeObjectForKey:video];
       }
-      if (transport != self->_transportGeneration) return;
+      if (self->_pausedByUser || transport != self->_transportGeneration) return;
       if (self->_retried) return [self next];
       [self startAsRetry:YES];
     }
