@@ -788,7 +788,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)loop {
-  _transportGeneration++;
+  if (_player.currentItem) _transportGeneration++;
   if (_waitingForMore) _pausedByUser = YES;
   _loop = (_loop + 1) % 3;
   [self controls];
