@@ -640,6 +640,14 @@ static NSImage *Drop(void) {
   if (_starting || (!_pausedByUser && item && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
   _transportGeneration++;
   if (!item) return [self start];
+  if (item.status == AVPlayerItemStatusFailed) {
+    NSString *video = self.current[@"id"];
+    if (_links[video] == _activeLink) {
+      [_links removeObjectForKey:video];
+      [_linkTimes removeObjectForKey:video];
+    }
+    return [self startAsRetry:YES];
+  }
   // Play can arrive before the end notification runs on the main queue.
   CMTime length = item.duration, position = item.currentTime;
   if (_waitingForMore || (CMTIME_IS_NUMERIC(length) && length.value > 0 && CMTIME_IS_NUMERIC(position) && CMTimeCompare(position, length) >= 0))
