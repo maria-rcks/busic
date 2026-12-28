@@ -636,13 +636,17 @@ static NSImage *Drop(void) {
 }
 
 - (void)play {
-  if (_starting || (!_pausedByUser && _player.currentItem && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
+  AVPlayerItem *item = _player.currentItem;
+  if (_starting || (!_pausedByUser && item && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
   _transportGeneration++;
-  if (_waitingForMore) [_player seekToTime:kCMTimeZero];
+  if (!item) return [self start];
+  // Play can arrive before the end notification runs on the main queue.
+  CMTime length = item.duration, position = item.currentTime;
+  if (_waitingForMore || (CMTIME_IS_NUMERIC(length) && length.value > 0 && CMTIME_IS_NUMERIC(position) && CMTimeCompare(position, length) >= 0))
+    [_player seekToTime:kCMTimeZero];
   _waitingForMore = NO;
   _pausedByUser = NO;
-  if (!_player.currentItem) [self start];
-  else [_player play];
+  [_player play];
 }
 
 - (void)pause {
