@@ -707,9 +707,14 @@ static NSImage *Drop(void) {
   Track *seed = _queue.lastObject;
   Ask(@"next", @{@"videoId" : seed[@"id"], @"playlistId" : [@"RDAMVM" stringByAppendingString:seed[@"id"]], @"isAudioOnly" : @YES}, ^(NSArray<Track *> *more) {
     if (self->_queue.lastObject != seed) return;
-    NSArray *have = [self->_queue valueForKey:@"id"];
-    NSPredicate *fresh = [NSPredicate predicateWithBlock:^BOOL(Track *t, NSDictionary *b) { return ![have containsObject:t[@"id"]]; }];
-    [self extend:[more filteredArrayUsingPredicate:fresh]];
+    NSMutableSet *have = [NSMutableSet setWithArray:[self->_queue valueForKey:@"id"]];
+    NSMutableArray *fresh = [NSMutableArray new];
+    for (Track *track in more) {
+      if ([have containsObject:track[@"id"]]) continue;
+      [have addObject:track[@"id"]];
+      [fresh addObject:track];
+    }
+    [self extend:fresh];
     [self->_table reloadData];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
   });
