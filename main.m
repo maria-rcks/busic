@@ -364,6 +364,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSUInteger _queueGeneration;
   BOOL _waitingForMore;
   _Atomic(NSUInteger) _transportGeneration;
+  _Atomic(NSUInteger) _playbackModeGeneration;  // Mode changes cancel queued ends but keep failure recovery.
 }
 
 static NSImage *Drop(void) {
@@ -771,7 +772,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)shuffle {
-  if (_player.currentItem) _transportGeneration++;
+  _playbackModeGeneration++;
   if (_waitingForMore) _pausedByUser = YES;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
@@ -788,7 +789,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)loop {
-  if (_player.currentItem) _transportGeneration++;
+  _playbackModeGeneration++;
   if (_waitingForMore) _pausedByUser = YES;
   _loop = (_loop + 1) % 3;
   [self controls];
@@ -812,9 +813,11 @@ static NSImage *Drop(void) {
 - (void)ended:(NSNotification *)note {
   id item = note.object;
   NSUInteger transport = _transportGeneration;
+  NSUInteger mode = _playbackModeGeneration;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (!item || item != self->_player.currentItem) return;
     if (self->_pausedByUser || transport != self->_transportGeneration) return;
+    if (mode != self->_playbackModeGeneration) return;
     if (!self->_loop && self->_index + 1 == (NSInteger)self->_queue.count) {
       self->_waitingForMore = YES;
       return;
