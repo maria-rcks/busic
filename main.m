@@ -486,7 +486,7 @@ static NSImage *Drop(void) {
   _links = [NSMutableDictionary new];
   _linkTimes = [NSMutableDictionary new];
   _queue = [NSUserDefaults.standardUserDefaults arrayForKey:@"queue"] ?: @[];
-  _index = MIN([NSUserDefaults.standardUserDefaults integerForKey:@"index"], MAX((NSInteger)_queue.count - 1, 0));
+  _index = MAX(0, MIN([NSUserDefaults.standardUserDefaults integerForKey:@"index"], (NSInteger)_queue.count - 1));
   _player = [AVPlayer new];
   _player.audiovisualBackgroundPlaybackPolicy = AVPlayerAudiovisualBackgroundPlaybackPolicyContinuesIfPossible;
 
