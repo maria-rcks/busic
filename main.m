@@ -361,6 +361,8 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   BOOL _retried;
   NSUInteger _startRequest;
   NSUInteger _queueGeneration;
+  BOOL _waitingForRadio;
+  _Atomic(NSUInteger) _transportGeneration;
 }
 
 static NSImage *Drop(void) {
@@ -604,6 +606,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)startAsRetry:(BOOL)retry {
+  _waitingForRadio = NO;
   _retried = retry;
   NSUInteger request = ++_startRequest;
   Track *track = self.current;
@@ -628,12 +631,16 @@ static NSImage *Drop(void) {
 }
 
 - (void)toggle {
+  _transportGeneration++;
+  _waitingForRadio = NO;
   if (!_player.currentItem) [self start];
   else if (_player.timeControlStatus == AVPlayerTimeControlStatusPaused) [_player play];
   else [_player pause];
 }
 
 - (void)next {
+  _transportGeneration++;
+  _waitingForRadio = NO;
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (last && !_loop) return;
   _index = last ? 0 : _index + 1;
@@ -642,12 +649,16 @@ static NSImage *Drop(void) {
 }
 
 - (void)previous {
+  _transportGeneration++;
+  _waitingForRadio = NO;
   if (CMTimeGetSeconds(_player.currentTime) > 4 || _index == 0) return [_player seekToTime:kCMTimeZero];
   _index--;
   [self start];
 }
 
 - (void)seek {
+  _transportGeneration++;
+  _waitingForRadio = NO;
   CMTime length = _player.currentItem.duration;
   if (CMTIME_IS_NUMERIC(length)) [_player seekToTime:CMTimeMultiplyByFloat64(length, _progress.doubleValue)];
 }
@@ -719,6 +730,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)shuffle {
+  _waitingForRadio = NO;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
   else {
@@ -734,6 +746,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)loop {
+  _waitingForRadio = NO;
   _loop = (_loop + 1) % 3;
   [self controls];
 }
@@ -755,8 +768,14 @@ static NSImage *Drop(void) {
 // At the end of a song.
 - (void)ended:(NSNotification *)note {
   id item = note.object;
+  NSUInteger transport = _transportGeneration;
   dispatch_async(dispatch_get_main_queue(), ^{
     if (!item || item != self->_player.currentItem) return;
+    if (transport != self->_transportGeneration) return;
+    if (!self->_loop && self->_index + 1 == (NSInteger)self->_queue.count) {
+      self->_waitingForRadio = YES;
+      return;
+    }
     if (self->_loop != 2) return [self next];
     [self->_player seekToTime:kCMTimeZero];
     [self->_player play];
@@ -777,6 +796,7 @@ static NSImage *Drop(void) {
     }
     [self extend:fresh];
     [self->_table reloadData];
+    if (self->_waitingForRadio && fresh.count) return [self next];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
   });
 }
