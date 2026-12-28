@@ -806,19 +806,22 @@ static NSImage *Drop(void) {
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
   AVPlayerItem *item = _player.currentItem;
+  NSUInteger transport = _transportGeneration;
+  BOOL failed = item.status == AVPlayerItemStatusFailed;
   dispatch_async(dispatch_get_main_queue(), ^{
     BOOL paused = self->_player.timeControlStatus == AVPlayerTimeControlStatusPaused;
     self->_play.image = [[NSImage imageWithSystemSymbolName:paused ? @"play.fill" : @"pause.fill" accessibilityDescription:paused ? @"Play" : @"Pause"]
         imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightRegular]];
     [self announce];
     // A link that went bad gets one new try, then the next song.
-    if (item == self->_player.currentItem && item.status == AVPlayerItemStatusFailed) {
+    if (failed && item == self->_player.currentItem) {
       NSString *video = self.current[@"id"];
       [self->_player replaceCurrentItemWithPlayerItem:nil];
       if (self->_links[video] == self->_activeLink) {
         [self->_links removeObjectForKey:video];
         [self->_linkTimes removeObjectForKey:video];
       }
+      if (transport != self->_transportGeneration) return;
       if (self->_retried) return [self next];
       [self startAsRetry:YES];
     }
