@@ -609,6 +609,7 @@ static NSImage *Drop(void) {
   _waitingForMore = NO;
   _retried = retry;
   NSUInteger request = ++_startRequest;
+  NSUInteger transport = _transportGeneration;
   Track *track = self.current;
   if (!track) return;
   [_player replaceCurrentItemWithPlayerItem:nil];
@@ -618,7 +619,6 @@ static NSImage *Drop(void) {
     if (self->_startRequest != request || self.current != track) return;
     if (!url) {
       self->_artist.stringValue = @"Can't play this one";
-      NSUInteger transport = self->_transportGeneration;
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (self->_startRequest == request && self->_transportGeneration == transport) [self next];
       });
