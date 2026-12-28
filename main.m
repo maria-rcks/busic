@@ -730,6 +730,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)shuffle {
+  _transportGeneration++;
   _waitingForMore = NO;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
@@ -746,6 +747,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)loop {
+  _transportGeneration++;
   _waitingForMore = NO;
   _loop = (_loop + 1) % 3;
   [self controls];
