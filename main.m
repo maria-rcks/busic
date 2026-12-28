@@ -683,7 +683,7 @@ static NSImage *Drop(void) {
 - (void)seek {
   _transportGeneration++;
   CMTime length = _player.currentItem.duration;
-  if (!CMTIME_IS_NUMERIC(length)) {
+  if (!CMTIME_IS_NUMERIC(length) || length.value <= 0) {
     if (_waitingForMore) _pausedByUser = YES;
     return;
   }
