@@ -866,8 +866,9 @@ static NSImage *Drop(void) {
 }
 
 - (void)resetOrder {
-  _order = [NSMutableArray arrayWithCapacity:_queue.count];
-  for (NSUInteger i = 0; i < _queue.count; i++) [_order addObject:@(i)];
+  NSUInteger count = _queue.count;
+  _order = [NSMutableArray arrayWithCapacity:count];
+  for (NSUInteger i = 0; i < count; i++) [_order addObject:@(i)];
 }
 
 // Leaves the song that plays and mixes all others behind it.
