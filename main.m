@@ -359,7 +359,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
-  NSUInteger _failedTracks;
+  NSUInteger _failedTracks, _failureLimit;
   BOOL _starting, _pausedByUser;
   NSUInteger _startRequest;
   NSUInteger _queueGeneration;
@@ -680,8 +680,10 @@ static NSImage *Drop(void) {
 }
 
 - (void)advanceAfterFailure:(BOOL)failed {
-  // A failed pass through the queue must stop even when repeat is on.
-  if (failed && ++_failedTracks >= _queue.count) return;
+  if (failed) {
+    if (!_failedTracks) _failureLimit = 0;
+    if (++_failedTracks >= (_failureLimit ?: _queue.count)) return;
+  }
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (last && !_loop && !_waitingForMore && !_retried && _player.currentItem.status == AVPlayerItemStatusFailed) return;
   _transportGeneration++;
@@ -732,6 +734,8 @@ static NSImage *Drop(void) {
     [queue insertObject:track atIndex:at];
   }
   _queue = queue;
+  // Try the first new batch, but do not let every radio reply extend a failed pass.
+  if (_failedTracks && !_failureLimit && more.count) _failureLimit = queue.count;
   [self saveQueue];
   if (_mode == Queue && movedRows) _changed = NSDate.date;
 }
