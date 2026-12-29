@@ -690,7 +690,7 @@ static NSImage *Drop(void) {
     }
     if (_failedTracks >= (_failureLimit ?: _queue.count)) return;
   }
-  if (!failed && last && !_loop && !_waitingForMore) {
+  if (!failed && last && !_loop && (!_waitingForMore || _failedTracks)) {
     AVPlayerItem *item = _player.currentItem;
     if (!item || item.status == AVPlayerItemStatusFailed) return;
   }
