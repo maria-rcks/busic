@@ -335,6 +335,14 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 @implementation CachedLink
 @end
 
+@interface LinkRequest : NSObject {
+@public
+  BOOL prefetch;
+}
+@end
+@implementation LinkRequest
+@end
+
 @interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @end
 
@@ -365,7 +373,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSInteger _index;
   NSMutableDictionary<NSString *, CachedLink *> *_links;
   NSTimeInterval _lastLinkCleanup;
-  NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
+  NSMutableDictionary<NSString *, LinkRequest *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
   NSUInteger _failedTracks, _failureLimit;
@@ -596,7 +604,22 @@ static NSImage *Drop(void) {
   CachedLink *cached = _links[video];
   NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
   BOOL future = cached && cached->fetched > now;
-  if (cached && !future && now - cached->fetched < lifetime) return done(cached->url);
+  if (cached && !future && now - cached->fetched < lifetime) {
+    if (done) done(cached->url);
+    return;
+  }
+
+  LinkRequest *pending = _linkRequests[video];
+  if (pending && !done) return;
+  if (pending && pending->prefetch && !_retried) {
+    // Let a queued prefetch reply run first, but never wait for the network.
+    pending->prefetch = NO;
+    NSUInteger start = _startRequest;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_startRequest == start) [self link:video then:done];
+    });
+    return;
+  }
 
   // Sweep on hourly misses or when a clock rollback leaves future timestamps.
   if (future || now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
@@ -606,7 +629,8 @@ static NSImage *Drop(void) {
       if (age < 0 || age >= lifetime) [_links removeObjectForKey:key];
     }
   }
-  NSObject *request = [NSObject new];
+  LinkRequest *request = [LinkRequest new];
+  request->prefetch = !done;
   _linkRequests[video] = request;
   Stream(video, ^(NSURL *url) {
     if (self->_linkRequests[video] == request) {
@@ -618,7 +642,7 @@ static NSImage *Drop(void) {
         self->_links[video] = entry;
       } else [self->_links removeObjectForKey:video];
     }
-    done(url);
+    if (done) done(url);
   });
 }
 
@@ -659,7 +683,7 @@ static NSImage *Drop(void) {
     self->_activeLink = url;
     [self->_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
     [self->_player play];
-    if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
+    if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:nil];
   }];
 }
 
@@ -901,7 +925,7 @@ static NSImage *Drop(void) {
     [self extend:fresh];
     [self->_table reloadData];
     if (self->_waitingForMore && !self->_pausedByUser && fresh.count) return [self next];
-    if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:^(NSURL *u) {}];
+    if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:nil];
   });
 }
 
