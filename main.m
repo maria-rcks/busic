@@ -1093,6 +1093,7 @@ static NSImage *Drop(void) {
   _libraryGeneration++;
   _lists = nil;
   _fresh = nil;
+  _playing = nil;
   if (_mode == Lists || _mode == List) [self go:Queue with:nil];
 }
 
