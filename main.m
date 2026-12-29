@@ -687,7 +687,7 @@ static NSImage *Drop(void) {
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (!failed && last && !_loop && !_waitingForMore) {
     AVPlayerItem *item = _player.currentItem;
-    if (!item || (!_retried && item.status == AVPlayerItemStatusFailed)) return;
+    if (!item || item.status == AVPlayerItemStatusFailed) return;
   }
   _transportGeneration++;
   if (last && !_loop) {
