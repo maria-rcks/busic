@@ -804,7 +804,7 @@ static NSImage *Drop(void) {
 
 - (void)shuffle {
   _playbackModeGeneration++;
-  if (_waitingForMore) _pausedByUser = YES;
+  if (_waitingForMore && !_failedTracks) _pausedByUser = YES;
   _shuffle = !_shuffle;
   if (_shuffle) [self mix];
   else {
