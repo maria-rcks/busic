@@ -326,6 +326,15 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
 }
 @end
 
+@interface CachedLink : NSObject {
+@public
+  NSURL *url;
+  NSTimeInterval fetched;
+}
+@end
+@implementation CachedLink
+@end
+
 @interface Busic : NSObject <NSApplicationDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate>
 @end
 
@@ -354,8 +363,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSSlider *_volume;
   id _open, _playing;  // the loading of the playlist in _shown, and of the one in _queue
   NSInteger _index;
-  NSMutableDictionary<NSString *, NSURL *> *_links;
-  NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
+  NSMutableDictionary<NSString *, CachedLink *> *_links;
   NSTimeInterval _lastLinkCleanup;
   NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
@@ -496,7 +504,6 @@ static NSImage *Drop(void) {
   NSApp.mainMenu = bar;
 
   _links = [NSMutableDictionary new];
-  _linkTimes = [NSMutableDictionary new];
   _linkRequests = [NSMutableDictionary new];
   _queue = [NSUserDefaults.standardUserDefaults arrayForKey:@"queue"] ?: @[];
   _index = MAX(0, MIN([NSUserDefaults.standardUserDefaults integerForKey:@"index"], (NSInteger)_queue.count - 1));
@@ -586,16 +593,15 @@ static NSImage *Drop(void) {
 // Links work for about six hours.
 - (void)link:(NSString *)video then:(void (^)(NSURL *))done {
   const NSTimeInterval lifetime = 4 * 3600;
-  if (_links[video] && -_linkTimes[video].timeIntervalSinceNow < lifetime) return done(_links[video]);
+  CachedLink *cached = _links[video];
+  NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+  if (cached && now - cached->fetched < lifetime) return done(cached->url);
 
   // Only misses can grow the cache. Sweep at most once an hour.
-  NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
   if (now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
     _lastLinkCleanup = now;
-    for (NSString *key in _linkTimes.allKeys) {
-      if (now - _linkTimes[key].timeIntervalSinceReferenceDate < lifetime) continue;
-      [_links removeObjectForKey:key];
-      [_linkTimes removeObjectForKey:key];
+    for (NSString *key in _links.allKeys) {
+      if (now - _links[key]->fetched >= lifetime) [_links removeObjectForKey:key];
     }
   }
   NSObject *request = [NSObject new];
@@ -603,8 +609,12 @@ static NSImage *Drop(void) {
   Stream(video, ^(NSURL *url) {
     if (self->_linkRequests[video] == request) {
       [self->_linkRequests removeObjectForKey:video];
-      self->_links[video] = url;
-      self->_linkTimes[video] = url ? NSDate.date : nil;
+      if (url) {
+        CachedLink *entry = [CachedLink new];
+        entry->url = url;
+        entry->fetched = NSDate.timeIntervalSinceReferenceDate;
+        self->_links[video] = entry;
+      } else [self->_links removeObjectForKey:video];
     }
     done(url);
   });
@@ -659,10 +669,8 @@ static NSImage *Drop(void) {
   if (!item) return [self start];
   if (item.status == AVPlayerItemStatusFailed) {
     NSString *video = self.current[@"id"];
-    if (_links[video] == _activeLink) {
-      [_links removeObjectForKey:video];
-      [_linkTimes removeObjectForKey:video];
-    }
+    CachedLink *cached = _links[video];
+    if (cached && cached->url == _activeLink) [_links removeObjectForKey:video];
     return [self startAsRetry:YES];
   }
   // Play can arrive before the end notification runs on the main queue.
@@ -908,10 +916,8 @@ static NSImage *Drop(void) {
     if (failed && item == self->_player.currentItem) {
       NSString *video = self.current[@"id"];
       [self->_player replaceCurrentItemWithPlayerItem:nil];
-      if (self->_links[video] == self->_activeLink) {
-        [self->_links removeObjectForKey:video];
-        [self->_linkTimes removeObjectForKey:video];
-      }
+      CachedLink *cached = self->_links[video];
+      if (cached && cached->url == self->_activeLink) [self->_links removeObjectForKey:video];
       if (self->_pausedByUser || transport != self->_transportGeneration) return;
       if (self->_retried) return [self advanceAfterFailure:YES];
       [self startAsRetry:YES];
