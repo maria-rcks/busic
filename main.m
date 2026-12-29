@@ -702,7 +702,7 @@ static NSImage *Drop(void) {
   }
   _index = last ? 0 : _index + 1;
   // A late first page continues the same failed pass.
-  if (failed || (_waitingForMore && _failedTracks && !_pausedByUser)) [self startAsRetry:NO];
+  if (failed || (!_loop && _waitingForMore && _failedTracks && !_pausedByUser)) [self startAsRetry:NO];
   else [self start];
   if (_index + 3 > (NSInteger)_queue.count && !_loop) [self radio];
 }
@@ -745,7 +745,10 @@ static NSImage *Drop(void) {
   }
   _queue = queue;
   // Try the first new batch, but do not let every radio reply extend a failed pass.
-  if (_failedTracks && !_failureLimit && more.count) _failureLimit = queue.count;
+  if (_failedTracks && !_failureLimit && more.count) {
+    _failureLimit = queue.count;
+    if (_loop) _waitingForMore = NO;
+  }
   [self saveQueue];
   if (_mode == Queue && movedRows) _changed = NSDate.date;
 }
@@ -821,7 +824,7 @@ static NSImage *Drop(void) {
 
 - (void)loop {
   _playbackModeGeneration++;
-  if (_waitingForMore) _pausedByUser = YES;
+  if (_waitingForMore && !_failedTracks) _pausedByUser = YES;
   _loop = (_loop + 1) % 3;
   [self controls];
 }
