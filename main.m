@@ -359,6 +359,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
+  NSUInteger _failedTracks;
   BOOL _starting, _pausedByUser;
   NSUInteger _startRequest;
   NSUInteger _queueGeneration;
@@ -604,6 +605,7 @@ static NSImage *Drop(void) {
 }
 
 - (void)start {
+  _failedTracks = 0;
   [self startAsRetry:NO];
 }
 
@@ -625,7 +627,7 @@ static NSImage *Drop(void) {
     if (!url) {
       self->_artist.stringValue = @"Can't play this one";
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (self->_startRequest == request && self->_transportGeneration == transport) [self next];
+        if (self->_startRequest == request && self->_transportGeneration == transport) [self advanceAfterFailure:YES];
       });
       return;
     }
@@ -640,6 +642,7 @@ static NSImage *Drop(void) {
   AVPlayerItem *item = _player.currentItem;
   if (_starting || (!_pausedByUser && item && _player.timeControlStatus != AVPlayerTimeControlStatusPaused)) return;
   _transportGeneration++;
+  _failedTracks = 0;
   if (!item) return [self start];
   if (item.status == AVPlayerItemStatusFailed) {
     NSString *video = self.current[@"id"];
@@ -673,6 +676,12 @@ static NSImage *Drop(void) {
 }
 
 - (void)next {
+  [self advanceAfterFailure:NO];
+}
+
+- (void)advanceAfterFailure:(BOOL)failed {
+  // A failed pass through the queue must stop even when repeat is on.
+  if (failed && ++_failedTracks >= _queue.count) return;
   BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (last && !_loop && !_waitingForMore && !_retried && _player.currentItem.status == AVPlayerItemStatusFailed) return;
   _transportGeneration++;
@@ -682,7 +691,8 @@ static NSImage *Drop(void) {
     return;
   }
   _index = last ? 0 : _index + 1;
-  [self start];
+  if (failed) [self startAsRetry:NO];
+  else [self start];
   if (_index + 3 > (NSInteger)_queue.count && !_loop) [self radio];
 }
 
@@ -825,6 +835,7 @@ static NSImage *Drop(void) {
     if (!item || item != self->_player.currentItem) return;
     if (self->_pausedByUser || transport != self->_transportGeneration) return;
     if (mode != self->_playbackModeGeneration) return;
+    self->_failedTracks = 0;
     if (!self->_loop && self->_index + 1 == (NSInteger)self->_queue.count) {
       self->_waitingForMore = YES;
       return;
@@ -872,7 +883,7 @@ static NSImage *Drop(void) {
         [self->_linkTimes removeObjectForKey:video];
       }
       if (self->_pausedByUser || transport != self->_transportGeneration) return;
-      if (self->_retried) return [self next];
+      if (self->_retried) return [self advanceAfterFailure:YES];
       [self startAsRetry:YES];
     }
   });
