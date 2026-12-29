@@ -680,11 +680,16 @@ static NSImage *Drop(void) {
 }
 
 - (void)advanceAfterFailure:(BOOL)failed {
+  BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (failed) {
     if (!_failedTracks) _failureLimit = 0;
-    if (++_failedTracks >= (_failureLimit ?: _queue.count)) return;
+    _failedTracks++;
+    if (last && !_loop && !_failureLimit) {
+      _waitingForMore = YES;
+      return;
+    }
+    if (_failedTracks >= (_failureLimit ?: _queue.count)) return;
   }
-  BOOL last = _index + 1 >= (NSInteger)_queue.count;
   if (!failed && last && !_loop && !_waitingForMore) {
     AVPlayerItem *item = _player.currentItem;
     if (!item || item.status == AVPlayerItemStatusFailed) return;
@@ -696,7 +701,8 @@ static NSImage *Drop(void) {
     return;
   }
   _index = last ? 0 : _index + 1;
-  if (failed) [self startAsRetry:NO];
+  // A late first page continues the same failed pass.
+  if (failed || (_waitingForMore && _failedTracks && !_pausedByUser)) [self startAsRetry:NO];
   else [self start];
   if (_index + 3 > (NSInteger)_queue.count && !_loop) [self radio];
 }
