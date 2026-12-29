@@ -371,6 +371,8 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSSlider *_volume;
   id _open, _playing;  // the loading of the playlist in _shown, and of the one in _queue
   NSInteger _index;
+  BOOL _queueSaved;
+  NSInteger _savedIndex;
   NSMutableDictionary<NSString *, CachedLink *> *_links;
   NSTimeInterval _lastLinkCleanup;
   NSMutableDictionary<NSString *, LinkRequest *> *_linkRequests;
@@ -641,6 +643,8 @@ static NSImage *Drop(void) {
   [NSUserDefaults.standardUserDefaults setInteger:_index forKey:@"index"];
   if (_order) [NSUserDefaults.standardUserDefaults setObject:@{@"queue" : _queue, @"positions" : _order} forKey:@"shuffleOrder"];
   else [NSUserDefaults.standardUserDefaults removeObjectForKey:@"shuffleOrder"];
+  _queueSaved = YES;
+  _savedIndex = _index;
 }
 
 - (void)start {
@@ -659,7 +663,12 @@ static NSImage *Drop(void) {
   if (!track) return;
   [_player replaceCurrentItemWithPlayerItem:nil];
   [self show];
-  [self saveQueue];
+  // The first start also saves any repairs made when restoring the queue.
+  if (!_queueSaved) [self saveQueue];
+  else if (_savedIndex != _index) {
+    [NSUserDefaults.standardUserDefaults setInteger:_index forKey:@"index"];
+    _savedIndex = _index;
+  }
   NSString *video = track[@"id"];
   void (^play)(NSURL *) = ^(NSURL *url) {
     if (self->_startRequest != request || self.current != track) return;
@@ -780,6 +789,7 @@ static NSImage *Drop(void) {
 // Fills up what comes after the last song with songs like it.
 // Puts more songs into the queue. While shuffled, each goes anywhere among those still to come.
 - (void)extend:(NSArray<Track *> *)more {
+  if (!more.count && _queueSaved) return;
   NSMutableArray *queue = [_queue mutableCopy];
   BOOL movedRows = NO;
   for (Track *track in more) {
@@ -1063,6 +1073,7 @@ static NSImage *Drop(void) {
   BOOL found = _mode == Search;
   _queueGeneration++;
   _queue = found ? @[ track ] : _shown;
+  _queueSaved = NO;
   _index = found ? 0 : row;
   _playing = found ? nil : _open;
   if (_shuffle) [self mix];
