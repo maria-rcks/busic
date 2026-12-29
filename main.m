@@ -1090,7 +1090,9 @@ static NSImage *Drop(void) {
   Send([@"https://oauth2.googleapis.com/revoke?token=" stringByAppendingString:Login()], @{}, @{}, ^(id json) {});
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"login"];
   pass = nil;
+  _libraryGeneration++;
   _lists = nil;
+  _fresh = nil;
   if (_mode == Lists || _mode == List) [self go:Queue with:nil];
 }
 
