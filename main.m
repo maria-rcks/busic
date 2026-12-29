@@ -595,13 +595,15 @@ static NSImage *Drop(void) {
   const NSTimeInterval lifetime = 4 * 3600;
   CachedLink *cached = _links[video];
   NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
-  if (cached && now - cached->fetched < lifetime) return done(cached->url);
+  BOOL future = cached && cached->fetched > now;
+  if (cached && !future && now - cached->fetched < lifetime) return done(cached->url);
 
-  // Only misses can grow the cache. Sweep at most once an hour.
-  if (now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
+  // Sweep on hourly misses or when a clock rollback leaves future timestamps.
+  if (future || now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
     _lastLinkCleanup = now;
     for (NSString *key in _links.allKeys) {
-      if (now - _links[key]->fetched >= lifetime) [_links removeObjectForKey:key];
+      NSTimeInterval age = now - _links[key]->fetched;
+      if (age < 0 || age >= lifetime) [_links removeObjectForKey:key];
     }
   }
   NSObject *request = [NSObject new];
