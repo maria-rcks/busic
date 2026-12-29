@@ -609,17 +609,7 @@ static NSImage *Drop(void) {
     return;
   }
 
-  LinkRequest *pending = _linkRequests[video];
-  if (pending && !done) return;
-  if (pending && pending->prefetch && !_retried) {
-    // Let a queued prefetch reply run first, but never wait for the network.
-    pending->prefetch = NO;
-    NSUInteger start = _startRequest;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (self->_startRequest == start) [self link:video then:done];
-    });
-    return;
-  }
+  if (!done && _linkRequests[video]) return;
 
   // Sweep on hourly misses or when a clock rollback leaves future timestamps.
   if (future || now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
@@ -628,7 +618,7 @@ static NSImage *Drop(void) {
       NSTimeInterval age = now - _links[key]->fetched;
       if (age < 0 || age >= lifetime) [_links removeObjectForKey:key];
     }
-  }
+  } else if (cached) [_links removeObjectForKey:video];
   LinkRequest *request = [LinkRequest new];
   request->prefetch = !done;
   _linkRequests[video] = request;
@@ -670,7 +660,8 @@ static NSImage *Drop(void) {
   [_player replaceCurrentItemWithPlayerItem:nil];
   [self show];
   [self saveQueue];
-  [self link:track[@"id"] then:^(NSURL *url) {
+  NSString *video = track[@"id"];
+  void (^play)(NSURL *) = ^(NSURL *url) {
     if (self->_startRequest != request || self.current != track) return;
     self->_starting = NO;
     if (!url) {
@@ -684,7 +675,15 @@ static NSImage *Drop(void) {
     [self->_player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
     [self->_player play];
     if (self->_index + 1 < (NSInteger)self->_queue.count) [self link:self->_queue[self->_index + 1][@"id"] then:nil];
-  }];
+  };
+  LinkRequest *pending = _linkRequests[video];
+  if (!retry && pending && pending->prefetch) {
+    // Give a queued prefetch reply one turn before looking up the link.
+    pending->prefetch = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self->_startRequest == request) [self link:video then:play];
+    });
+  } else [self link:video then:play];
 }
 
 - (void)play {
