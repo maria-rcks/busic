@@ -810,15 +810,18 @@ static NSImage *Drop(void) {
 }
 
 - (void)sanitizeQueue {
-  NSMutableArray *queue = [_queue mutableCopy];
-  NSMutableIndexSet *removed = [NSMutableIndexSet indexSet];
+  NSMutableArray *queue = nil;
+  NSMutableIndexSet *invalid = nil, *removed = nil;
   for (NSInteger i = (NSInteger)_queue.count - 1; i >= 0; i--) {
     Track *row = _queue[i];
     NSString *video = [row isKindOfClass:NSDictionary.class] ? row[@"id"] : nil;
     if (![video isKindOfClass:NSString.class] || ![video stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) {
+      if (!invalid) {
+        invalid = [NSMutableIndexSet indexSet];
+        if (_shuffle) removed = [NSMutableIndexSet indexSet];
+      }
+      [invalid addIndex:i];
       if (_shuffle) [removed addIndex:_order[i].unsignedIntegerValue];
-      [_order removeObjectAtIndex:i];
-      [queue removeObjectAtIndex:i];
       if (i < _index) _index--;
       continue;
     }
@@ -830,7 +833,13 @@ static NSImage *Drop(void) {
     if (!title) track[@"title"] = @"";
     if (!artist) track[@"artist"] = @"";
     if (!art) track[@"art"] = @"";
+    if (!queue) queue = [_queue mutableCopy];
     queue[i] = track;
+  }
+  if (invalid) {
+    if (!queue) queue = [_queue mutableCopy];
+    [queue removeObjectsAtIndexes:invalid];
+    [_order removeObjectsAtIndexes:invalid];
   }
   // Close gaps in the original positions without matching duplicate tracks by id.
   if (removed.count) {
@@ -839,7 +848,7 @@ static NSImage *Drop(void) {
       _order[i] = @(position - [removed countOfIndexesInRange:NSMakeRange(0, position)]);
     }
   }
-  _queue = queue;
+  if (queue) _queue = queue;
   _index = MIN(_index, MAX(0, (NSInteger)_queue.count - 1));
 }
 
