@@ -527,11 +527,24 @@ static NSImage *Drop(void) {
   if (_shuffle) {
     NSDictionary *saved = [kept dictionaryForKey:@"shuffleOrder"];
     NSArray *order = saved[@"positions"];
-    [self resetOrder];
-    // Older saves have no order. Ignore stale or incomplete permutations too.
-    if ([saved[@"queue"] isEqual:_queue] && [order isKindOfClass:NSArray.class] && order.count == _queue.count &&
-        [[NSSet setWithArray:order] isEqualToSet:[NSSet setWithArray:_order]])
-      _order = [order mutableCopy];
+    NSUInteger count = _queue.count;
+    BOOL valid = [saved[@"queue"] isEqual:_queue] && [order isKindOfClass:NSArray.class] && order.count == count;
+    if (valid) {
+      // Distinct positions in range form a permutation, even with repeated tracks.
+      NSMutableData *flags = [NSMutableData dataWithLength:count];
+      uint8_t *seen = flags.mutableBytes;
+      Class number = NSNumber.class;
+      for (NSNumber *position in order) {
+        double value = [position isKindOfClass:number] ? position.doubleValue : -1;
+        if (!(value >= 0 && value < count) || value != (NSUInteger)value || seen[(NSUInteger)value]) {
+          valid = NO;
+          break;
+        }
+        seen[(NSUInteger)value] = 1;
+      }
+    }
+    if (valid) _order = [order mutableCopy];
+    else [self resetOrder];  // Older saves have no positions.
   }
   [self sanitizeQueue];
   _loop = MIN(MAX([kept integerForKey:@"loop"], 0), 2);
