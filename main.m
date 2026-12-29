@@ -356,6 +356,7 @@ static NSTextField *Label(CGFloat size, NSColor *color) {
   NSInteger _index;
   NSMutableDictionary<NSString *, NSURL *> *_links;
   NSMutableDictionary<NSString *, NSDate *> *_linkTimes;
+  NSTimeInterval _lastLinkCleanup;
   NSMutableDictionary<NSString *, NSObject *> *_linkRequests;
   NSURL *_activeLink;
   BOOL _retried;
@@ -584,7 +585,19 @@ static NSImage *Drop(void) {
 
 // Links work for about six hours.
 - (void)link:(NSString *)video then:(void (^)(NSURL *))done {
-  if (_links[video] && -_linkTimes[video].timeIntervalSinceNow < 4 * 3600) return done(_links[video]);
+  const NSTimeInterval lifetime = 4 * 3600;
+  if (_links[video] && -_linkTimes[video].timeIntervalSinceNow < lifetime) return done(_links[video]);
+
+  // Only misses can grow the cache. Sweep at most once an hour.
+  NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+  if (now - _lastLinkCleanup >= 3600 || now < _lastLinkCleanup) {
+    _lastLinkCleanup = now;
+    for (NSString *key in _linkTimes.allKeys) {
+      if (now - _linkTimes[key].timeIntervalSinceReferenceDate < lifetime) continue;
+      [_links removeObjectForKey:key];
+      [_linkTimes removeObjectForKey:key];
+    }
+  }
   NSObject *request = [NSObject new];
   _linkRequests[video] = request;
   Stream(video, ^(NSURL *url) {
