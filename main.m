@@ -803,19 +803,23 @@ static NSImage *Drop(void) {
 // Puts more songs into the queue. While shuffled, each goes anywhere among those still to come.
 - (void)extend:(NSArray<Track *> *)more {
   if (!more.count && _queueSaved) return;
-  NSMutableArray *queue = [_queue mutableCopy];
   BOOL movedRows = NO;
-  for (Track *track in more) {
-    NSUInteger next = MIN((NSUInteger)_index + 1, queue.count);
-    NSUInteger at = _shuffle ? next + arc4random_uniform((uint32_t)(queue.count - next + 1)) : queue.count;
-    if (at < _queue.count) movedRows = YES;
-    [_order insertObject:@(queue.count) atIndex:at];
-    [queue insertObject:track atIndex:at];
+  if (_shuffle) {
+    NSMutableArray *queue = [_queue mutableCopy];
+    for (Track *track in more) {
+      NSUInteger next = MIN((NSUInteger)_index + 1, queue.count);
+      NSUInteger at = next + arc4random_uniform((uint32_t)(queue.count - next + 1));
+      if (at < _queue.count) movedRows = YES;
+      [_order insertObject:@(queue.count) atIndex:at];
+      [queue insertObject:track atIndex:at];
+    }
+    _queue = queue;
+  } else if (more.count) {
+    _queue = [_queue arrayByAddingObjectsFromArray:more];
   }
-  _queue = queue;
   // Try the first new batch, but do not let every radio reply extend a failed pass.
   if (_failedTracks && !_failureLimit && more.count) {
-    _failureLimit = queue.count;
+    _failureLimit = _queue.count;
     if (_loop) _waitingForMore = NO;
   }
   [self saveQueue];
