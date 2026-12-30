@@ -806,12 +806,16 @@ static NSImage *Drop(void) {
   BOOL movedRows = NO;
   if (_shuffle) {
     NSMutableArray *queue = [_queue mutableCopy];
+    NSUInteger originalCount = queue.count;
+    NSUInteger count = originalCount;
+    NSUInteger afterCurrent = (NSUInteger)_index + 1;
     for (Track *track in more) {
-      NSUInteger next = MIN((NSUInteger)_index + 1, queue.count);
-      NSUInteger at = next + arc4random_uniform((uint32_t)(queue.count - next + 1));
-      if (at < _queue.count) movedRows = YES;
-      [_order insertObject:@(queue.count) atIndex:at];
+      NSUInteger next = MIN(afterCurrent, count);
+      NSUInteger at = next + arc4random_uniform((uint32_t)(count - next + 1));
+      if (at < originalCount) movedRows = YES;
+      [_order insertObject:@(count) atIndex:at];
       [queue insertObject:track atIndex:at];
+      count++;
     }
     _queue = queue;
   } else if (more.count) {
