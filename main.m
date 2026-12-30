@@ -899,7 +899,12 @@ static NSImage *Drop(void) {
   if (_shuffle) [self mix];
   else {
     NSMutableArray *queue = [_queue mutableCopy];
-    for (NSUInteger i = 0; i < _queue.count; i++) queue[_order[i].unsignedIntegerValue] = _queue[i];
+    NSUInteger i = 0;
+    for (NSNumber *position in _order) {
+      NSUInteger original = position.unsignedIntegerValue;
+      if (original != i) queue[original] = _queue[i];
+      i++;
+    }
     _queue = queue;
     _index = _queue.count ? _order[_index].integerValue : 0;
     _order = nil;
